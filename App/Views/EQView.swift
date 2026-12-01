@@ -85,13 +85,6 @@ struct EQView: View {
     /// card: the picked band's card under the tools (else it goes under the fold, over the bands).
     private func header(fill: Bool = false, room: CGFloat = 8, card: Bool = true) -> some View {
         VStack(spacing: 6) {
-            // The page's title, in the part that stays: the bar's large title follows the list's scroll, so a
-            // pull or a scroll slid it down over the graph. The bar's own title is taken away (body).
-            Text("EQ Studio")
-                .font(.largeTitle.bold())
-                .accessibilityAddTraits(.isHeader)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 8)
             if !studio.outline.name.isEmpty {
                 HStack(spacing: 6) {
                     Image(systemName: "slider.vertical.3").font(.footnote.weight(.semibold)).foregroundStyle(.tint)

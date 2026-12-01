@@ -62,13 +62,13 @@
 
 ## Deck and Mixtape
 
-Tap the separate **EQ** button to return to the editor. Hold the button or tap its chevron to open the workspace
-picker. The current Q2 track and controls follow you between **Deck** and **Mixtape**.
+Tap the workspace name at the top to switch between **EQ Studio**, **Deck**, and **Mixtape**. Each workspace
+keeps its place, and the current Q2 track follows you between Deck and Mixtape.
 
 Open [Deck](https://github.com/DiamondBond/q2-deck) on the Q2 under Library → Apps, then use its own QR code or
 address and PIN to connect. Deck controls playback on Q2 Pod 1.9.6 or later and opens on Now Playing. Lyrics
 from the song's sidecar or tags sit below the cover. Expand them to follow along and tap a timed line to seek.
-Open Library to browse albums, artists, folders and playlists, or Up Next to see the queue.
+Open **Deck Options → Library** to browse the card. The bottom row opens Lyrics, the Q2's current output, or Up Next.
 
 Install [Mixtape](https://github.com/DiamondBond/q2-mixtape) on the Q2 with support for Deck's Mixes API to
 generate, play, re-roll and save your mixes. Deck and Mixtape use the Q2's card library. Deck's pairing is stored

@@ -5,7 +5,6 @@ import VisionKit
 struct DeckWorkspace: View {
     let workspace: StudioWorkspace
     @Binding var selection: StudioWorkspace
-    let editEQ: () -> Void
     let deck: DeckSession
     @State private var pairing = false
     @State private var player = false
@@ -16,7 +15,7 @@ struct DeckWorkspace: View {
     var body: some View {
         Group {
             if workspace == .deck && deck.link != nil {
-                DeckNowPlaying(deck: deck, openLibrary: { library = true })
+                DeckNowPlaying(deck: deck, workspace: $selection, openLibrary: { library = true })
             } else {
                 NavigationStack {
                     Group {
@@ -34,7 +33,9 @@ struct DeckWorkspace: View {
                         }
                     }
                     .navigationTitle(workspace.title)
+                    .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
+                        ToolbarItem(placement: .principal) { WorkspaceSwitcher(workspace: $selection) }
                         if deck.link != nil {
                             ToolbarItem(placement: .primaryAction) { connectionMenu }
                         }
@@ -43,37 +44,8 @@ struct DeckWorkspace: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            GlassEffectContainer(spacing: 10) {
-                HStack(spacing: 10) {
-                    WorkspaceSwitcher(workspace: $selection, editEQ: editEQ)
-                    if workspace == .mixtape, let track = deck.track {
-                        Button { player = true } label: {
-                            HStack(spacing: 8) {
-                                DeckCover(image: deck.cover).frame(width: 32, height: 32)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(track.title).font(.footnote.weight(.semibold)).lineLimit(1)
-                                    Text(track.artist).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                                }
-                                Spacer(minLength: 0)
-                            }
-                            .padding(6)
-                            .frame(minHeight: 44)
-                        }
-                        .buttonStyle(.plain)
-                        .glassEffect(.regular.interactive(), in: .capsule)
-                        Button(deck.playback?.status == "playing" ? "Pause" : "Play",
-                               systemImage: deck.playback?.status == "playing" ? "pause.fill" : "play.fill") {
-                            Task { await deck.send(DeckCommand(op: "toggle")) }
-                        }
-                        .labelStyle(.iconOnly)
-                        .frame(width: 44, height: 44)
-                        .buttonStyle(.plain)
-                        .glassEffect(.regular.interactive(), in: .circle)
-                        .disabled(!deck.online)
-                    } else { Spacer() }
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 6)
+            if workspace == .mixtape, let track = deck.track {
+                miniPlayer(track)
             }
         }
         .sheet(isPresented: $pairing) { DeckPairing(deck: deck) }
@@ -98,6 +70,38 @@ struct DeckWorkspace: View {
         }, set: { if !$0 { deck.commandIssue = nil } })) {
             Button("OK") { deck.commandIssue = nil }
         } message: { Text(deck.commandIssue ?? "") }
+    }
+
+    private func miniPlayer(_ track: DeckTrack) -> some View {
+        GlassEffectContainer(spacing: 10) {
+            HStack(spacing: 10) {
+                Button { player = true } label: {
+                    HStack(spacing: 8) {
+                        DeckCover(image: deck.cover).frame(width: 32, height: 32)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(track.title).font(.footnote.weight(.semibold)).lineLimit(1)
+                            Text(track.artist).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(6)
+                    .frame(minHeight: 44)
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: .capsule)
+                Button(deck.playback?.status == "playing" ? "Pause" : "Play",
+                       systemImage: deck.playback?.status == "playing" ? "pause.fill" : "play.fill") {
+                    Task { await deck.send(DeckCommand(op: "toggle")) }
+                }
+                .labelStyle(.iconOnly)
+                .frame(width: 44, height: 44)
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: .circle)
+                .disabled(!deck.online)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+        }
     }
 
     private var connectionMenu: some View {

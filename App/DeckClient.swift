@@ -17,11 +17,12 @@ struct DeckPlayback: Decodable {
 }
 
 struct DeckState: Decodable {
-    enum CodingKeys: String, CodingKey { case connected, playback, track }
+    enum CodingKeys: String, CodingKey { case connected, playback, track, output }
     let connected: Bool?
     let playback: DeckPlayback?
     let track: DeckTrack?
     let includesTrack: Bool
+    let output: String?
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -29,6 +30,7 @@ struct DeckState: Decodable {
         playback = try c.decodeIfPresent(DeckPlayback.self, forKey: .playback)
         track = try c.decodeIfPresent(DeckTrack.self, forKey: .track)
         includesTrack = c.contains(.track)
+        output = try c.decodeIfPresent(String.self, forKey: .output)
     }
 }
 

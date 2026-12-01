@@ -56,8 +56,7 @@ struct RootView: View {
                         .accessibilityHidden(workspace != .eq)
                     ForEach([StudioWorkspace.deck, .mixtape]) { destination in
                         if workspace == destination || visitedWorkspaces.contains(destination) {
-                            DeckWorkspace(workspace: destination, selection: $workspace,
-                                          editEQ: { tab = .eq }, deck: deck)
+                            DeckWorkspace(workspace: destination, selection: $workspace, deck: deck)
                                 .opacity(workspace == destination ? 1 : 0)
                                 .allowsHitTesting(workspace == destination)
                                 .accessibilityHidden(workspace != destination)
@@ -142,7 +141,7 @@ struct RootView: View {
     @ViewBuilder private var eqWorkspace: some View {
         if UIDevice.current.userInterfaceIdiom == .pad {
             tabs.tabViewStyle(.tabBarOnly)
-                // The iPad's native tabs are at the top. Keep this control at the foot of the window.
+                // Keep the live connection status at the foot of the iPad window.
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     eqAccessory
                         .padding(.horizontal, 12)
@@ -156,27 +155,28 @@ struct RootView: View {
     }
 
     private var eqAccessory: some View {
-        HStack(spacing: 2) {
-            WorkspaceSwitcher(workspace: $workspace, editEQ: { tab = .eq })
-            LiveStatus(signIn: { showSignIn = true })
-        }
+        LiveStatus(signIn: { showSignIn = true })
+    }
+
+    private var workspaceTitle: some ToolbarContent {
+        ToolbarItem(placement: .principal) { WorkspaceSwitcher(workspace: $workspace) }
     }
 
     /// The four tabs; how they're shown is the body's to say.
     private var tabs: some View {
         TabView(selection: $tab) {
             SwiftUI.Tab("EQ", systemImage: "slider.vertical.3", value: Tab.eq) {
-                NavigationStack { EQView() }
+                NavigationStack { EQView().toolbar { workspaceTitle } }
             }
             SwiftUI.Tab("Response", systemImage: "waveform.path.ecg", value: Tab.response) {
-                NavigationStack { ResponseView(goToEQ: { tab = .eq }) }
+                NavigationStack { ResponseView(goToEQ: { tab = .eq }).toolbar { workspaceTitle } }
             }
             SwiftUI.Tab("Card", systemImage: "sdcard", value: Tab.card) {
-                NavigationStack { CardView() }
+                NavigationStack { CardView().toolbar { workspaceTitle } }
             }
             // Presets in the bar's own slot at the right, which stays there as the bar collapses.
             SwiftUI.Tab("Presets", systemImage: "headphones", value: Tab.search, role: .search) {
-                NavigationStack { SearchView(goToEQ: { tab = .eq }) }
+                NavigationStack { SearchView(goToEQ: { tab = .eq }).toolbar { workspaceTitle } }
             }
 
         }

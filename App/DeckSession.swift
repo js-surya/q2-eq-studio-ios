@@ -5,6 +5,7 @@ import SwiftUI
 final class DeckSession {
     private(set) var link = DeckLinkStore.load()
     private(set) var online = false
+    private(set) var output: String?
     private(set) var track: DeckTrack?
     private(set) var playback: DeckPlayback?
     private(set) var lyrics: DeckLyrics?
@@ -33,6 +34,7 @@ final class DeckSession {
 
     private func reset() {
         online = false
+        output = nil
         track = nil
         playback = nil
         lyrics = nil
@@ -49,6 +51,7 @@ final class DeckSession {
                 try await client.monitor { [weak self] state, full in
                     guard !Task.isCancelled, let self, self.link == link else { return }
                     self.playbackIssue = nil
+                    if full || state.output != nil { self.output = state.output }
                     if full || state.connected != nil { self.online = state.connected ?? false }
                     if full || state.playback != nil {
                         self.playback = state.playback
