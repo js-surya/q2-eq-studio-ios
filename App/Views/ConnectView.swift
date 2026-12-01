@@ -364,7 +364,7 @@ private struct ScanView: View {
     }
 
     private var camera: some View {
-        QRScanner { text in
+        QRScanner(unavailable: { wrong($0) }) { text in
             guard !busy, !done, error == nil else { return }
             guard let link = Q2Link(scanned: text) else {
                 wrong("That isn't EQ Studio's code. Look for it on the Q2's screen, in EQ Studio.")
@@ -544,28 +544,99 @@ private struct Shake: GeometryEffect {
 }
 
 struct QRScanner: UIViewControllerRepresentable {
+    var unavailable: (String) -> Void = { _ in }
     let found: (String) -> Void
 
-    func makeUIViewController(context: Context) -> DataScannerViewController {
-        let vc = DataScannerViewController(recognizedDataTypes: [.barcode(symbologies: [.qr])], qualityLevel: .balanced,
-                                           recognizesMultipleItems: false, isHighFrameRateTrackingEnabled: false,
-                                           isHighlightingEnabled: false)
-        vc.delegate = context.coordinator
-        try? vc.startScanning()
-        return vc
+    func makeUIViewController(context: Context) -> Controller {
+        Controller(found: found, unavailable: unavailable)
     }
 
-    func updateUIViewController(_ vc: DataScannerViewController, context: Context) {}
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.found = found
+        controller.unavailable = unavailable
+    }
 
-    func makeCoordinator() -> Coordinator { Coordinator(found: found) }
+    final class Controller: UIViewController, DataScannerViewControllerDelegate {
+        var found: (String) -> Void
+        var unavailable: (String) -> Void
+        private var scanner: DataScannerViewController?
+        private var startup: Task<Void, Never>?
 
-    final class Coordinator: NSObject, DataScannerViewControllerDelegate {
-        let found: (String) -> Void
-        init(found: @escaping (String) -> Void) { self.found = found }
+        init(found: @escaping (String) -> Void, unavailable: @escaping (String) -> Void) {
+            self.found = found
+            self.unavailable = unavailable
+            super.init(nibName: nil, bundle: nil)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            view.backgroundColor = .black
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            startup?.cancel()
+            startup = Task { [weak self] in
+                let authorized: Bool
+                switch AVCaptureDevice.authorizationStatus(for: .video) {
+                case .authorized: authorized = true
+                case .notDetermined: authorized = await AVCaptureDevice.requestAccess(for: .video)
+                default: authorized = false
+                }
+                guard let self, !Task.isCancelled, self.view.window != nil else { return }
+                guard authorized else {
+                    self.unavailable("Allow camera access for EQ Studio in Settings, or enter the PIN.")
+                    return
+                }
+                self.startScanner()
+            }
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            startup?.cancel()
+            scanner?.stopScanning()
+        }
+
+        private func startScanner() {
+            guard DataScannerViewController.isSupported, DataScannerViewController.isAvailable else {
+                unavailable("The camera is unavailable. Enter the PIN instead.")
+                return
+            }
+            let camera: DataScannerViewController
+            if let scanner {
+                camera = scanner
+            } else {
+                camera = DataScannerViewController(recognizedDataTypes: [.barcode(symbologies: [.qr])],
+                                                   qualityLevel: .balanced, recognizesMultipleItems: false,
+                                                   isHighFrameRateTrackingEnabled: false, isHighlightingEnabled: false)
+                camera.delegate = self
+                addChild(camera)
+                camera.view.translatesAutoresizingMaskIntoConstraints = false
+                view.addSubview(camera.view)
+                NSLayoutConstraint.activate([
+                    camera.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                    camera.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                    camera.view.topAnchor.constraint(equalTo: view.topAnchor),
+                    camera.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+                ])
+                camera.didMove(toParent: self)
+                scanner = camera
+            }
+            do { try camera.startScanning() }
+            catch { unavailable("Couldn't start the camera. Close the scanner and try again, or enter the PIN.") }
+        }
+
+        func dataScanner(_ dataScanner: DataScannerViewController,
+                         becameUnavailableWithError error: DataScannerViewController.ScanningUnavailable) {
+            unavailable("The camera became unavailable. Close the scanner and try again, or enter the PIN.")
+        }
 
         func dataScanner(_ dataScanner: DataScannerViewController, didAdd items: [RecognizedItem], allItems: [RecognizedItem]) {
             for case .barcode(let code) in items {
-                if let s = code.payloadStringValue { found(s); return }
+                if let payload = code.payloadStringValue { found(payload); return }
             }
         }
     }

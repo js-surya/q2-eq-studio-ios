@@ -87,6 +87,7 @@ private struct DeckPairing: View {
     @State private var error: String?
     @State private var scanning = false
     @State private var scannedCode: String?
+    @State private var scanError: String?
     @State private var connection: Task<Void, Never>?
 
     var body: some View {
@@ -100,7 +101,11 @@ private struct DeckPairing: View {
                     Text("Use the address and PIN shown in Deck on your Q2.")
                 }
                 if DataScannerViewController.isSupported {
-                    Button("Scan Deck's Code", systemImage: "qrcode.viewfinder") { scanning = true }
+                    Button("Scan Deck's Code", systemImage: "qrcode.viewfinder") {
+                        scanError = nil
+                        scanning = true
+                    }
+                    .disabled(connection != nil)
                 }
                 if let error { Text(error).foregroundStyle(.secondary) }
                 if connection != nil { ProgressView() }
@@ -113,7 +118,7 @@ private struct DeckPairing: View {
                         .disabled(connection != nil || (Q2Link(scanned: address) == nil && (pin.count != 6 || DeckClient.address(address) == nil)))
                 }
             }
-            .sheet(isPresented: $scanning, onDismiss: {
+            .fullScreenCover(isPresented: $scanning, onDismiss: {
                 if let scannedCode {
                     address = scannedCode
                     self.scannedCode = nil
@@ -121,10 +126,25 @@ private struct DeckPairing: View {
                 }
             }) {
                 NavigationStack {
-                    QRScanner { code in
-                        guard Q2Link(scanned: code) != nil else { return }
-                        scannedCode = code
-                        scanning = false
+                    ZStack(alignment: .bottom) {
+                        QRScanner(unavailable: { scanError = $0 }) { code in
+                            guard scanning, scannedCode == nil, Q2Link(scanned: code) != nil else { return }
+                            scannedCode = code
+                            scanning = false
+                        }
+                        .ignoresSafeArea()
+
+                        VStack(spacing: 12) {
+                            Text(scanError ?? "Point your camera at the QR code shown in Deck on your Q2.")
+                                .font(.subheadline)
+                            Button("Enter Address and PIN", systemImage: "keyboard") { scanning = false }
+                                .buttonStyle(.glass)
+                        }
+                        .multilineTextAlignment(.center)
+                        .padding(16)
+                        .glassEffect(.regular, in: .rect(cornerRadius: 22))
+                        .padding()
+                        .accessibilityAddTraits(scanError == nil ? [] : .updatesFrequently)
                     }
                     .navigationTitle("Scan Deck's Code")
                     .navigationBarTitleDisplayMode(.inline)
