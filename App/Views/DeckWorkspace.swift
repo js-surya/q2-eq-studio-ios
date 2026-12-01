@@ -10,31 +10,33 @@ struct DeckWorkspace: View {
     @State private var pairing = false
     @State private var player = false
 
+    @State private var library = false
+    @State private var pairingAfterLibrary = false
+
     var body: some View {
-        NavigationStack {
-            Group {
-                if deck.link == nil {
-                    ContentUnavailableView {
-                        Label(workspace.title, systemImage: workspace.icon)
-                    } description: {
-                        Text("Open Deck on the Q2 under Library → Apps to connect this iPhone or iPad.")
-                    } actions: {
-                        Button("Connect to Deck") { pairing = true }
-                            .buttonStyle(.glassProminent)
+        Group {
+            if workspace == .deck && deck.link != nil {
+                DeckNowPlaying(deck: deck, openLibrary: { library = true })
+            } else {
+                NavigationStack {
+                    Group {
+                        if deck.link == nil {
+                            ContentUnavailableView {
+                                Label(workspace.title, systemImage: workspace.icon)
+                            } description: {
+                                Text("Open Deck on the Q2 under Library → Apps to connect this iPhone or iPad.")
+                            } actions: {
+                                Button("Connect to Deck") { pairing = true }
+                                    .buttonStyle(.glassProminent)
+                            }
+                        } else {
+                            MixesView(deck: deck)
+                        }
                     }
-                } else if workspace == .mixtape {
-                    MixesView(deck: deck)
-                } else {
-                    DeckLibraryView(deck: deck, showPlayer: { player = true })
-                }
-            }
-            .navigationTitle(workspace.title)
-            .toolbar {
-                if deck.link != nil {
-                    ToolbarItem(placement: .primaryAction) {
-                        Menu("Deck Connection", systemImage: "ellipsis.circle") {
-                            Button("Connect Again", systemImage: "link") { pairing = true }
-                            Button("Forget Deck", systemImage: "link.badge.minus") { deck.forget() }
+                    .navigationTitle(workspace.title)
+                    .toolbar {
+                        if deck.link != nil {
+                            ToolbarItem(placement: .primaryAction) { connectionMenu }
                         }
                     }
                 }
@@ -44,11 +46,14 @@ struct DeckWorkspace: View {
             GlassEffectContainer(spacing: 10) {
                 HStack(spacing: 10) {
                     WorkspaceSwitcher(workspace: $selection, editEQ: editEQ)
-                    if let track = deck.track {
+                    if workspace == .mixtape, let track = deck.track {
                         Button { player = true } label: {
                             HStack(spacing: 8) {
                                 DeckCover(image: deck.cover).frame(width: 32, height: 32)
-                                Text(track.title).font(.footnote.weight(.semibold)).lineLimit(1)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(track.title).font(.footnote.weight(.semibold)).lineLimit(1)
+                                    Text(track.artist).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                                }
                                 Spacer(minLength: 0)
                             }
                             .padding(6)
@@ -72,10 +77,44 @@ struct DeckWorkspace: View {
             }
         }
         .sheet(isPresented: $pairing) { DeckPairing(deck: deck) }
-        .sheet(isPresented: $player) { DeckNowPlaying(deck: deck) }
-        .alert("Deck", isPresented: Binding(get: { selection == workspace && !player && deck.commandIssue != nil }, set: { if !$0 { deck.commandIssue = nil } })) {
+        .fullScreenCover(isPresented: $player) { DeckNowPlaying(deck: deck) }
+        .sheet(isPresented: $library, onDismiss: {
+            if pairingAfterLibrary {
+                pairingAfterLibrary = false
+                pairing = true
+            }
+        }) {
+            NavigationStack {
+                DeckLibraryView(deck: deck, showPlayer: { library = false })
+                    .navigationTitle("Library")
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("Done") { library = false } }
+                        ToolbarItem(placement: .primaryAction) { connectionMenu }
+                    }
+            }
+        }
+        .alert("Deck", isPresented: Binding(get: {
+            selection == workspace && workspace == .mixtape && !player && deck.commandIssue != nil
+        }, set: { if !$0 { deck.commandIssue = nil } })) {
             Button("OK") { deck.commandIssue = nil }
         } message: { Text(deck.commandIssue ?? "") }
+    }
+
+    private var connectionMenu: some View {
+        Menu("Deck Connection", systemImage: "ellipsis.circle") {
+            Button("Connect Again", systemImage: "link") {
+                if library {
+                    library = false
+                    pairingAfterLibrary = true
+                } else {
+                    pairing = true
+                }
+            }
+            Button("Forget Deck", systemImage: "link.badge.minus") {
+                deck.forget()
+                library = false
+            }
+        }
     }
 }
 

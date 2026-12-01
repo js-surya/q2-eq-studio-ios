@@ -21,6 +21,7 @@ struct DeckCover: View {
 
 struct DeckNowPlaying: View {
     let deck: DeckSession
+    var openLibrary: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expandsLyrics = false
@@ -60,17 +61,25 @@ struct DeckNowPlaying: View {
                 }
             }
             .background {
-                RadialGradient(colors: [Color.accentColor.opacity(0.13), Color(uiColor: .systemBackground)],
-                               center: .top, startRadius: 15, endRadius: 490).ignoresSafeArea()
+                ZStack {
+                    Color(uiColor: .systemBackground)
+                    LinearGradient(colors: [Color.accentColor.opacity(0.19), .clear],
+                                   startPoint: .topTrailing, endPoint: .bottomLeading)
+                }
+                .ignoresSafeArea()
             }
-            .navigationTitle(expandsLyrics ? "Lyrics" : "Now Playing")
+            .navigationTitle(expandsLyrics ? "Lyrics" : "Deck")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
-                ToolbarItem(placement: .primaryAction) {
-                    Button("Up Next", systemImage: "list.bullet") { showsQueue = true }
-                        .labelStyle(.iconOnly)
-                        .disabled(deck.link == nil)
+                if let openLibrary {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("Library", systemImage: "square.stack", action: openLibrary)
+                    }
+                } else {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Close Player", systemImage: "chevron.down") { dismiss() }
+                            .labelStyle(.iconOnly)
+                    }
                 }
             }
             .sheet(isPresented: $showsQueue) { DeckQueueView(deck: deck) }
@@ -92,7 +101,8 @@ struct DeckNowPlaying: View {
                 expandedLyrics(position: position, follow: follow)
             } else {
                 DeckCover(image: deck.cover)
-                    .frame(maxWidth: 320)
+                    .frame(maxWidth: 410)
+                    .shadow(color: Color.black.opacity(0.18), radius: 16, y: 8)
                     .frame(maxWidth: .infinity)
                 titles(track)
                 previewLyrics(position: position)
@@ -114,47 +124,74 @@ struct DeckNowPlaying: View {
     private func titles(_ track: DeckTrack) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(track.title).font(.system(.title2, design: .rounded, weight: .bold))
+                .accessibilityAddTraits(.isHeader)
             Text(track.artist).font(.subheadline).foregroundStyle(.secondary)
         }
         .accessibilityElement(children: .combine)
     }
 
     private func previewLyrics(position: Int) -> some View {
-        Button {
-            withAnimation(reduceMotion ? nil : .snappy) { expandsLyrics = true }
-        } label: {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Label("Lyrics", systemImage: "quote.bubble")
-                        .font(.subheadline.weight(.semibold))
-                    Spacer()
-                    Image(systemName: "arrow.up.left.and.arrow.down.right").font(.caption)
+        VStack(alignment: .leading, spacing: 10) {
+            Divider()
+            HStack {
+                Text("Lyrics")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button("Expand Lyrics", systemImage: "arrow.up.left.and.arrow.down.right") {
+                    toggleLyrics()
                 }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.plain)
                 .foregroundStyle(Color.accentColor)
-                if let lines = deck.lyrics?.lines, !lines.isEmpty {
-                    let current = activeLine(position: position) ?? 0
-                    ForEach(current..<min(current + 3, lines.count), id: \.self) { index in
-                        Text(lines[index].text)
-                            .font(.body.weight(deck.lyrics?.synced == true && index == current ? .semibold : .regular))
-                            .foregroundStyle(index == current ? .primary : .secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                } else { lyricsPlaceholder }
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+                .disabled(deck.lyrics?.lines.isEmpty != false)
             }
-            .padding(16)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+            if let lyrics = deck.lyrics, !lyrics.lines.isEmpty {
+                let current = activeLine(position: position)
+                let first = current ?? 0
+                ForEach(first..<min(first + 3, lyrics.lines.count), id: \.self) { index in
+                    let line = lyricText(lyrics.lines[index].text, active: index == current, synced: lyrics.synced)
+                    if lyrics.synced {
+                        Button { seek(lyrics.lines[index].ms) } label: { line }
+                            .buttonStyle(.plain)
+                            .disabled(!deck.online)
+                            .accessibilityHint("Seeks to this line")
+                            .accessibilityAddTraits(index == current ? .isSelected : [])
+                    } else { line }
+                }
+            } else { lyricsPlaceholder }
         }
-        .buttonStyle(.plain)
-        .disabled(deck.lyrics?.lines.isEmpty != false)
-        .accessibilityHint("Opens all lyrics")
+    }
+
+    private func lyricText(_ text: String, active: Bool, synced: Bool) -> some View {
+        Text(text)
+            .font(.system(expandsLyrics ? .title : .title3, design: .rounded, weight: active ? .bold : .medium))
+            .foregroundStyle(active || !synced ? .primary : .secondary)
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, 14)
+            .overlay(alignment: .leading) {
+                if active {
+                    Capsule()
+                        .fill(Color.accentColor)
+                        .frame(width: 3)
+                        .accessibilityHidden(true)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func toggleLyrics() {
+        withAnimation(reduceMotion ? nil : .snappy) { expandsLyrics.toggle() }
     }
 
     private func expandedLyrics(position: Int, follow: @escaping () -> Void) -> some View {
         VStack(alignment: .leading, spacing: 20) {
             HStack {
-                Button("Show Cover", systemImage: "chevron.down") {
-                    withAnimation(reduceMotion ? nil : .snappy) { expandsLyrics = false }
-                }
+                Button("Show Cover", systemImage: "chevron.down") { toggleLyrics() }
                 if !followsLyrics, deck.lyrics?.synced == true {
                     Spacer()
                     Button("Follow Lyrics", systemImage: "location") { follow() }
@@ -166,10 +203,7 @@ struct DeckNowPlaying: View {
                 LazyVStack(alignment: .leading, spacing: 18) {
                     ForEach(lyrics.lines.indices, id: \.self) { index in
                         let line = lyrics.lines[index]
-                        let title = Text(line.text)
-                            .font(.system(.title3, design: .rounded, weight: current == index ? .bold : .medium))
-                            .foregroundStyle(current == index || !lyrics.synced ? .primary : .secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        let title = lyricText(line.text, active: current == index, synced: lyrics.synced)
                         if lyrics.synced {
                             Button { seek(line.ms) } label: { title }
                                 .buttonStyle(.plain).disabled(!deck.online)
@@ -213,12 +247,19 @@ struct DeckNowPlaying: View {
             }
             .font(.caption.monospacedDigit())
             .foregroundStyle(.secondary)
-            HStack(spacing: 36) {
-                transport("Previous", "backward.fill", "prev")
-                transport(playing ? "Pause" : "Play", playing ? "pause.fill" : "play.fill", "toggle", primary: true)
-                transport("Next", "forward.fill", "next")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    lyricsButton
+                    Spacer(minLength: 4)
+                    transportButtons(playing: playing)
+                    Spacer(minLength: 4)
+                    queueButton
+                }
+                VStack(spacing: 4) {
+                    transportButtons(playing: playing)
+                    HStack { lyricsButton; Spacer(); queueButton }
+                }
             }
-            .disabled(!deck.online)
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 12)
@@ -227,13 +268,44 @@ struct DeckNowPlaying: View {
         .background(.regularMaterial)
     }
 
+    private var lyricsButton: some View {
+        Button(expandsLyrics ? "Show Cover" : "Expand Lyrics",
+               systemImage: expandsLyrics ? "quote.bubble.fill" : "quote.bubble") { toggleLyrics() }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.plain)
+            .font(.title3)
+            .foregroundStyle(Color.accentColor)
+            .frame(width: 44, height: 44)
+            .disabled(!expandsLyrics && deck.lyrics?.lines.isEmpty != false)
+    }
+
+    private var queueButton: some View {
+        Button("Up Next", systemImage: "list.bullet") { showsQueue = true }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.plain)
+            .font(.title3)
+            .frame(width: 44, height: 44)
+            .disabled(deck.link == nil)
+    }
+
+    private func transportButtons(playing: Bool) -> some View {
+        HStack(spacing: 12) {
+            transport("Previous", "backward.fill", "prev")
+            transport(playing ? "Pause" : "Play", playing ? "pause.fill" : "play.fill", "toggle", primary: true)
+            transport("Next", "forward.fill", "next")
+        }
+        .padding(.horizontal, 6)
+        .glassEffect(.regular, in: .capsule)
+        .disabled(!deck.online)
+    }
+
     private func transport(_ title: String, _ icon: String, _ op: String, primary: Bool = false) -> some View {
         Button(title, systemImage: icon) { Task { await deck.send(DeckCommand(op: op)) } }
             .labelStyle(.iconOnly)
             .font(primary ? .title : .title3)
             .frame(width: primary ? 62 : 44, height: primary ? 52 : 44)
             .buttonStyle(.plain)
-            .glassEffect(.regular.interactive(), in: .capsule)
+            .contentShape(Rectangle())
     }
 
     private func time(_ milliseconds: Int) -> String {
