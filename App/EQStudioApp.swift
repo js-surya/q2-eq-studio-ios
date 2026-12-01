@@ -33,6 +33,9 @@ struct RootView: View {
         #endif
         return .eq
     }()
+    @State private var workspace = StudioWorkspace.eq
+    @State private var deck = DeckSession()
+    @State private var visitedWorkspaces: Set<StudioWorkspace> = []
     @State private var showSignIn = false
     @State private var lastLarge: Bool?
 
@@ -46,10 +49,27 @@ struct RootView: View {
             } else {
                 // An iPad's tabs are a bar at the top, every way up, with no sidebar; an iPhone's (and an
                 // iPhone Duo's) are the system's own layout. Fixed per device, so they're never rebuilt.
-                Group {
-                    if UIDevice.current.userInterfaceIdiom == .pad { tabs.tabViewStyle(.tabBarOnly) } else { tabs.tabViewStyle(.sidebarAdaptable) }
+                ZStack {
+                    eqWorkspace
+                        .opacity(workspace == .eq ? 1 : 0)
+                        .allowsHitTesting(workspace == .eq)
+                        .accessibilityHidden(workspace != .eq)
+                    ForEach([StudioWorkspace.deck, .mixtape]) { destination in
+                        if workspace == destination || visitedWorkspaces.contains(destination) {
+                            DeckWorkspace(workspace: destination, selection: $workspace,
+                                          editEQ: { tab = .eq }, deck: deck)
+                                .opacity(workspace == destination ? 1 : 0)
+                                .allowsHitTesting(workspace == destination)
+                                .accessibilityHidden(workspace != destination)
+                        }
+                    }
                 }
-                .liveStatus { LiveStatus(signIn: { showSignIn = true }) }
+                .onChange(of: workspace) { _, selected in visitedWorkspaces.insert(selected) }
+                .task(id: phase == .active && workspace != .eq ? deck.link : nil) {
+                    guard phase == .active, workspace != .eq, let link = deck.link else { return }
+                    await deck.follow(link)
+                }
+                .task(id: deck.mediaID) { await deck.loadMedia() }
                 .task { await studio.readState(first: true) }
                 .task { if let note = await studio.response.restore() { studio.say(note) } }
                 .onChange(of: studio.searchAsked) { if studio.searchAsked != nil && tab != .response { tab = .search } }
@@ -116,6 +136,29 @@ struct RootView: View {
             for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
                 scene.keyWindow?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
             }
+        }
+    }
+
+    @ViewBuilder private var eqWorkspace: some View {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            tabs.tabViewStyle(.tabBarOnly)
+                // The iPad's native tabs are at the top. Keep this control at the foot of the window.
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    eqAccessory
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(.bar)
+                }
+        } else {
+            tabs.tabViewStyle(.sidebarAdaptable)
+                .tabViewBottomAccessory { eqAccessory.padding(.leading, 4) }
+        }
+    }
+
+    private var eqAccessory: some View {
+        HStack(spacing: 2) {
+            WorkspaceSwitcher(workspace: $workspace, editEQ: { tab = .eq })
+            LiveStatus(signIn: { showSignIn = true })
         }
     }
 

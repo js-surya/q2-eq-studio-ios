@@ -34,11 +34,12 @@ struct Q2Link: Equatable, Sendable {
     }
 
     /// The address as typed under the QR code: 192.168.1.20:8020, with or without http://.
-    static func base(typed text: String) -> URL? {
+    static func base(typed text: String, port: Int = Q2Link.port) -> URL? {
         var t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if t.isEmpty { return nil }
         if !t.contains("://") { t = "http://" + t }
-        guard var parts = URLComponents(string: t), parts.host?.isEmpty == false else { return nil }
+        guard var parts = URLComponents(string: t), parts.host?.isEmpty == false,
+              parts.scheme == "http" || parts.scheme == "https", parts.user == nil, parts.password == nil else { return nil }
         if parts.port == nil { parts.port = port }
         parts.path = ""
         parts.query = nil
@@ -66,7 +67,18 @@ enum Q2Error: LocalizedError, Equatable {
     }
 }
 
+struct Q2Tone: Encodable, Sendable {
+    let on: Bool
+    let freq: Double
+    let level: Double
+    let side: String
+    let left: Double?
+    let right: Double?
+}
+
 struct Q2State: Decodable, Sendable {
+    struct Tone: Decodable, Sendable { let q2: Bool; let up: Bool }
+    let tone: Tone?
     let live: Bool
     let mode: String?
     let preset: String?
@@ -160,6 +172,20 @@ struct Q2Client: Sendable {
     func state() async throws -> Q2State {
         let (d, h) = try await request("GET", "api/state")
         return try decode(d, h)
+    }
+
+    func setTone(_ tone: Q2Tone) async throws -> Bool {
+        struct Reply: Decodable { let ok: Bool; let up: Bool }
+        let (data, http) = try await request("PUT", "api/tone", body: JSONEncoder().encode(tone), type: "application/json")
+        let reply: Reply = try decode(data, http)
+        guard reply.ok else { throw Q2Error.refused("The Q2 couldn't prepare the tone.") }
+        return reply.up
+    }
+
+    func stopTone() async throws {
+        let (data, http) = try await request("DELETE", "api/tone")
+        let reply: SendResult = try decode(data, http)
+        guard reply.ok else { throw Q2Error.refused(reply.error ?? "The Q2 couldn't stop the tone.") }
     }
 
     /// A preset's text, to play at once. .local when the firmware has no live EQ.

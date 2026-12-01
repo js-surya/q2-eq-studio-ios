@@ -8,15 +8,16 @@ that edits a Shanling Q2's EQ.
 **The app collects no data.** There is no analytics, tracking or advertising, no automatic crash reporting, and no
 server of the app's own.
 
-- **Your Q2:** the app talks only to EQ Studio on your Q2, at the address you scan or type, on your Wi-Fi or over
-  your own Tailscale. It sends the EQ you edit and reads the one the Q2 plays, its EQ folder's presets and
-  AutoEq's catalogue from the card.
-- **Signing in:** EQ Studio's key (from its QR code, or got with its PIN) is kept in the Apple Keychain on your
-  device, and the Q2's addresses in the app's settings. The PIN itself is not stored. **Sign Out** removes both.
+- **Your Q2:** EQ Studio and Deck are reached at the addresses you scan or type. EQ Studio receives edits and tone
+  settings. Deck supplies playback state, the card's library, covers and lyrics, and receives playback and mix
+  commands. If you request an online mix, Mixtape on the Q2 makes the related ListenBrainz or MusicBrainz lookups.
+- **Signing in:** the separate EQ Studio and Deck keys are kept in Apple Keychain and their addresses in app
+  settings. PINs are entered for sign-in and discarded. **Sign Out** and **Forget Deck** remove their respective
+  saved keys and addresses.
 - **Without a Q2** (Try Without a Q2): the EQ stays on your device, and the list of AutoEq presets is read from
   EQ Studio's public repository on GitHub (`raw.githubusercontent.com`) without signing in; GitHub sees your IP
   address, as with any web request.
-- **The camera** is used only while you scan EQ Studio's QR code, on your device. No picture is kept.
+- **The camera** is used only while you scan the EQ Studio or Deck QR code, on your device. No picture is kept.
 - **Response:** when you pick a measurement or a target, the app reads it from [squig.link](https://squig.link),
   without signing in; squig.link sees your IP address, as with any web request. Only which reviewer, target and
   measurement you picked is kept, on your device.

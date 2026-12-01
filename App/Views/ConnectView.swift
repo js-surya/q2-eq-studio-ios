@@ -543,7 +543,7 @@ private struct Shake: GeometryEffect {
     }
 }
 
-private struct QRScanner: UIViewControllerRepresentable {
+struct QRScanner: UIViewControllerRepresentable {
     let found: (String) -> Void
 
     func makeUIViewController(context: Context) -> DataScannerViewController {

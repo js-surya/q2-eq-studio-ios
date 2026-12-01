@@ -60,6 +60,23 @@
 - Sign in by scanning the Q2's code or with its PIN; on your Wi-Fi or over [Tailscale](https://github.com/js-surya/q2-tailscale), whichever answers
 - Light or dark, in EQ Studio's own colours: its blue, orange for a band on the right side alone, grey for a band off
 
+## Deck and Mixtape
+
+Tap the separate **EQ** button to return to the editor. Hold the button or tap its chevron to open the workspace
+picker. The current Q2 track and controls follow you between **Deck** and **Mixtape**.
+
+Open [Deck](https://github.com/DiamondBond/q2-deck) on the Q2 under Library → Apps, then use its own QR code or
+address and PIN to connect. Deck controls playback on Q2 Pod 1.9.6 or later. Now Playing shows card artwork and
+lyrics from the song's sidecar or tags. Open the lyrics beneath artwork for a scrolling view, and tap a timed line
+to seek. Deck can also browse albums, artists, folders, playlists and the queue.
+
+Install [Mixtape](https://github.com/DiamondBond/q2-mixtape) on the Q2 with support for Deck's Mixes API to
+generate, play, re-roll and save your mixes. Deck and Mixtape use the Q2's card library. Deck's pairing is stored
+separately from EQ Studio's.
+
+The **Tone Generator** in EQ plays on this device or prepares a tone for **Library → Apps → EQ Studio → Tone
+Generator** on the Q2. Q2 output needs EQ Studio 1.5 or later and firmware with screen support.
+
 ## Download
 
 Join the **[TestFlight beta](https://testflight.apple.com/join/FEpafpXF)** on your iPhone or iPad: open the link on the
@@ -105,7 +122,7 @@ scripts/test.sh
 
 The app collects no data: no analytics, tracking or ads, and no server of its own. It talks only to:
 
-- **EQ Studio on your Q2**, at the address you scan or type
+- **EQ Studio and Deck on your Q2**, at the addresses you scan or type
 - **squig.link**, for the measurements and targets you pick
 - **GitHub**, for AutoEq's preset list while you try the app without a Q2
 

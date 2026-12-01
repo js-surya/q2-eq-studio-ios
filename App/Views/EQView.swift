@@ -9,6 +9,7 @@ struct EQView: View {
     @AppStorage("eq.fold.bands") private var showBands = true
     @AppStorage("eq.fold.knobs") private var showKnobs = true
     @State private var note: String?
+    @State private var showsTone = false
     @State private var height: CGFloat = 0
 
     /// 320 on an iPad, less when the window is short; 230 on an iPhone.
@@ -62,7 +63,14 @@ struct EQView: View {
         .toolbarTitleDisplayMode(.inline)
         .toolbar(removing: .title) // drawn in the header instead
         .settingsButton()
-        .toolbar { EQToolbar() }
+        .toolbar {
+            EQToolbar()
+            ToolbarItem(placement: .primaryAction) {
+                Button("Tone Generator", systemImage: "waveform") { showsTone = true }
+                    .labelStyle(.iconOnly)
+            }
+        }
+        .sheet(isPresented: $showsTone) { ToneView() }
         .alert("Bass and Treble", isPresented: Binding(get: { note != nil }, set: { if !$0 { note = nil } })) {
             Button("OK") {}
         } message: {
