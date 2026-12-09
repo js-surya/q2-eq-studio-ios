@@ -27,7 +27,7 @@ struct EQView: View {
             // the other; one across puts the graph above it and the bands below. An iPad on its side splits
             // the same way, so the graph takes the screen's height rather than a third of it. Elsewhere, one
             // column.
-            if let split = Self.fold(geo).flatMap({ $0.height > $0.width ? $0 : nil }) ?? sideways(geo) {
+            if let split = Orientations.interiorFold(geo).flatMap({ $0.height > $0.width ? $0 : nil }) ?? sideways(geo) {
                 HStack(spacing: 0) {
                     // The graph and its tools on one side, the graph the whole height and never resized: the
                     // picked band's card (an iPhone's) heads the other side, over the bands, so a drag that
@@ -40,7 +40,7 @@ struct EQView: View {
                     }
                 }
                 .background(Color.groupedBackground)
-            } else if let fold = Self.fold(geo) {
+            } else if let fold = Orientations.interiorFold(geo) {
                 VStack(spacing: 0) {
                     // Above the fold the graph and its tools, the graph its whole height; under it the
                     // band's card (an iPhone's) over the bands
@@ -86,13 +86,10 @@ struct EQView: View {
     private func header(fill: Bool = false, room: CGFloat = 8, card: Bool = true) -> some View {
         VStack(spacing: 6) {
             if !studio.outline.name.isEmpty {
-                HStack(spacing: 6) {
-                    Image(systemName: "slider.vertical.3").font(.footnote.weight(.semibold)).foregroundStyle(.tint)
-                    Marquee(text: studio.outline.name, detail: studio.sources[studio.outline.name])
-                }
-                .padding(.horizontal, 8)
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("Playing \(studio.outline.name)\(studio.sources[studio.outline.name].map { ", from \($0)" } ?? "")")
+                Marquee(text: studio.outline.name, detail: studio.sources[studio.outline.name])
+                    .padding(.horizontal, 8)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("Playing \(studio.outline.name)\(studio.sources[studio.outline.name].map { ", from \($0)" } ?? "")")
             }
             GraphView()
                 .frame(minHeight: fill ? 140 : graphHeight, maxHeight: fill ? .infinity : graphHeight)
@@ -183,17 +180,6 @@ struct EQView: View {
     /// The least width the bands' table fits in (its columns at their least, the list's insets); narrower, rows.
     static let tableWidth: CGFloat = 720
 
-    /// Where a fold crosses this view, when it does (iPhone Duo's inner display, iOS 27.1): a division well
-    /// inside it, never one at an edge.
-    private static func fold(_ g: GeometryProxy) -> CGRect? {
-        if #available(iOS 27.1, *) {
-            let size = g.size
-            return g.reservedRegions(kind: .division, options: .includeInactive).map(\.frame).first { f in
-                f.height > f.width ? f.minX > 140 && f.maxX < size.width - 140 : f.minY > 200 && f.maxY < size.height - 200
-            }
-        }
-        return nil
-    }
 }
 
 /// The bands' rows, on their own: these alone read every band, so a drag redraws them and the dragged
@@ -359,7 +345,7 @@ private struct EQToolbar: ToolbarContent {
         @Bindable var studio = studio
         // Undo and redo are on the graph (GraphView's UndoButtons).
         if studio.live.on {
-            ToolbarItem(placement: .navigation) {
+            ToolbarItem(placement: .primaryAction) {
                 Toggle(isOn: Binding(get: { studio.eqOn }, set: { studio.setMode($0) })) {
                     Label(studio.eqOn ? "EQ On" : "EQ Off", systemImage: "power")
                 }
@@ -621,10 +607,11 @@ struct Marquee: View {
                 }
             }
             .background {
-                Text(text).font(font).fixedSize().hidden()
+                line.font(font).fixedSize().hidden()
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { full = $0 }
             }
             .onChange(of: text) { start = Date() }
+            .onChange(of: detail) { start = Date() }
     }
 }
 

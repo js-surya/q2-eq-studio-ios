@@ -33,7 +33,7 @@ jobs:
         run: |
           version=$(scripts/version.sh)
           build=$(scripts/version.sh --build)
-          # A release is a version and build, "EQ Studio 1.3.0 (7)". The first release of a version is
+          # A release is a version and build, "Q2 Studio 1.3.0 (7)". The first release of a version is
           # tagged vX.Y.Z; later builds of the same version (TestFlight keeps the version) vX.Y.Z-BUILD.
           if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
             tag="v$version-$build"
@@ -63,5 +63,5 @@ jobs:
           scripts/release-notes.sh > notes.md
           gh release create "$TAG" \
             --target "$GITHUB_SHA" \
-            --title "EQ Studio $VERSION ($BUILD)" \
+            --title "Q2 Studio $VERSION ($BUILD)" \
             --notes-file notes.md

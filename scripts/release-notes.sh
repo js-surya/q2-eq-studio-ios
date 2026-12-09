@@ -10,7 +10,7 @@ previous=$(git describe --tags --abbrev=0 "$rev^" 2>/dev/null || true)
 
 cat <<'NOTES'
 ## Install
-Get EQ Studio for iPhone and iPad from the **[TestFlight beta](https://testflight.apple.com/join/FEpafpXF)**: open the link on your device and follow the steps. Or build it from the source (see the README).
+Get Q2 Studio for iPhone and iPad from the **[TestFlight beta](https://testflight.apple.com/join/FEpafpXF)**. Open the link on your device and follow the steps, or build it from the source using the README.
 
 Requires iOS / iPadOS 26 or later, and [EQ Studio](https://github.com/DiamondBond/q2-eq-studio) running on a Shanling Q2 with [Q2 Pod](https://github.com/DiamondBond/q2-pod).
 NOTES
@@ -32,7 +32,7 @@ section() {
 
 # The first release: what the app is, not every commit that built it.
 if [ -z "$previous" ]; then
-  printf '\n## The first beta\n%s\n' "EQ Studio's first public beta: shape the Q2's EQ on your iPhone or iPad and hear it on the Q2 as you go, pick a preset for your headphones, compare responses, and save presets to the card. See the README for everything it does."
+  printf '\n## The first beta\n%s\n' "In the first public beta, you can shape the Q2's EQ on your iPhone or iPad, pick a preset for your headphones, compare responses, and save presets to the card."
   exit 0
 fi
 

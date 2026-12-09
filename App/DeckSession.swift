@@ -3,43 +3,135 @@ import SwiftUI
 
 @MainActor @Observable
 final class DeckSession {
-    private(set) var link = DeckLinkStore.load()
-    private(set) var online = false
+    static let shared = DeckSession()
+
+    private(set) var savedLink: Q2Link?
+    private(set) var link: Q2Link?
+    private var wifiOnline = false
+    let syncLink = SyncLinkRemote()
+    private(set) var hasDeckState = false
     private(set) var output: String?
+    private(set) var volume: DeckVolume?
+    private(set) var modes: DeckModes?
+    private(set) var heart: Bool?
+    private(set) var queueState: DeckQueueState?
+    private(set) var q2AccentHex: String?
     private(set) var track: DeckTrack?
+
+    var q2AccentColor: Color? { BandColor.q2Accent(from: q2AccentHex) }
     private(set) var playback: DeckPlayback?
     private(set) var lyrics: DeckLyrics?
     private(set) var lyricsError: String?
     private(set) var cover: UIImage?
+    private(set) var activityArtwork: Data?
     private(set) var playbackIssue: String?
     var commandIssue: String?
+    private(set) var libraryRevision = UUID()
+    private(set) var scanStatus: DeckLibraryStatus?
+    private(set) var scanMessage: String?
+    @ObservationIgnored private var scanID = UUID()
+    @ObservationIgnored private var bluetoothLibrary: (key: String, library: DeckLibrary)?
+    private var scanTask: Task<Void, Never>?
     private var anchor = ContinuousClock.now
     private(set) var mediaID = UUID()
 
-    var client: DeckClient? { link.map { DeckClient(link: $0) } }
+    var wifiLink: Q2Link? { syncLink.connected ? nil : link }
+    var online: Bool { wifiLink != nil && wifiOnline }
+    var client: DeckClient? { wifiLink.map { DeckClient(link: $0) } }
+    var scanningLibrary: Bool { scanTask != nil }
+
+    private init() {
+        let saved = DeckLinkStore.load()
+        savedLink = saved
+        link = DeckLinkStore.isDisconnected ? nil : saved
+        syncLink.onPlaybackChange = { DeckLiveActivity.shared.bluetoothChanged() }
+    }
 
     func connect(_ link: Q2Link) async throws {
         try await DeckClient(link: link).verify()
         try Task.checkCancellation()
         try DeckLinkStore.save(link)
+        if let savedLink, savedLink.key != link.key {
+            DeckLibraryCache.forget(savedLink)
+        }
+        savedLink = link
         reset()
         self.link = link
     }
 
     func forget() {
+        if let savedLink {
+            DeckLibraryCache.forget(savedLink)
+        }
         DeckLinkStore.forget()
+        savedLink = nil
+        bluetoothLibrary = nil
         link = nil
         reset()
     }
 
+    func rememberLibrary(_ library: DeckLibrary, for link: Q2Link) {
+        bluetoothLibrary = (link.key, library)
+    }
+
+    func rememberActivityArtwork(_ data: Data?, for id: UUID) {
+        guard mediaID == id else { return }
+        activityArtwork = data
+    }
+
+    func disconnect() {
+        syncLink.disconnect()
+        DeckLinkStore.isDisconnected = true
+        link = nil
+        reset()
+    }
+
+    func bluetoothCover(path: String, pixels: Int) async -> UIImage? {
+        guard let link = savedLink else { return nil }
+        let library: DeckLibrary
+        if let cached = bluetoothLibrary, cached.key == link.key {
+            library = cached.library
+        } else {
+            guard let cached = await DeckLibraryCache.load(for: link),
+                  !Task.isCancelled, savedLink == link else { return nil }
+            library = cached
+            bluetoothLibrary = (link.key, library)
+        }
+        guard let track = library.tracks.first(where: { $0.cardPath == path }) else { return nil }
+        var routes = ["/api/art/track/\(track.id)"]
+        if library.albums.indices.contains(track.al), let album = library.albums[track.al].artworkPath {
+            routes.append(album)
+        }
+        let thumbnailSize = DeckLibraryCache.thumbnailSize
+        for route in routes {
+            for size in pixels == thumbnailSize ? [pixels] : [pixels, thumbnailSize] {
+                if let data = DeckLibraryCache.cover(route, size: size, for: link, offline: true),
+                   let cover = UIImage(data: data) { return cover }
+            }
+        }
+        return nil
+    }
+
     private func reset() {
-        online = false
+        wifiOnline = false
+        hasDeckState = false
+        scanID = UUID()
+        scanTask?.cancel()
+        scanTask = nil
+        scanStatus = nil
+        scanMessage = nil
         output = nil
+        volume = nil
+        modes = nil
+        heart = nil
+        queueState = nil
+        q2AccentHex = nil
         track = nil
         playback = nil
         lyrics = nil
         lyricsError = nil
         cover = nil
+        activityArtwork = nil
         playbackIssue = nil
         mediaID = UUID()
     }
@@ -50,35 +142,83 @@ final class DeckSession {
             do {
                 try await client.monitor { [weak self] state, full in
                     guard !Task.isCancelled, let self, self.link == link else { return }
-                    self.playbackIssue = nil
-                    if full || state.output != nil { self.output = state.output }
-                    if full || state.connected != nil { self.online = state.connected ?? false }
-                    if full || state.playback != nil {
-                        self.playback = state.playback
-                        self.anchor = .now
-                    }
-                    if full || state.includesTrack {
-                        if self.track?.id != state.track?.id || self.track?.art != state.track?.art {
-                            self.lyrics = nil
-                            self.lyricsError = nil
-                            self.cover = nil
-                            self.mediaID = UUID()
-                        }
-                        self.track = state.track
-                    }
+                    self.applyPlaybackState(state, full: full)
                 }
             } catch {
                 guard !Task.isCancelled, self.link == link else { return }
                 if let playback {
                     self.playback = DeckPlayback(status: "paused", posMs: position(), lenMs: playback.lenMs)
                 }
-                online = false
+                wifiOnline = false
+                hasDeckState = true
                 if case DeckError.signIn = error {
                     playbackIssue = error.localizedDescription
                     return
                 }
                 playbackIssue = "Can't reach Deck. Check that it's open on your Q2."
                 try? await Task.sleep(for: .seconds(3))
+            }
+        }
+    }
+
+    func applyPlaybackState(_ state: DeckState, full: Bool) {
+        hasDeckState = true
+        playbackIssue = nil
+        if full || state.output != nil { output = state.output }
+        if full || state.includesVolume { volume = state.volume }
+        if full || state.modes != nil { modes = state.modes }
+        if full || state.heart != nil { heart = state.heart }
+        if full || state.queue != nil { queueState = state.queue }
+        if full || state.includesAccent { q2AccentHex = state.accent }
+        if full || state.connected != nil { wifiOnline = state.connected ?? false }
+        if full || state.playback != nil {
+            playback = state.playback
+            anchor = .now
+        }
+        if full || state.includesTrack {
+            if track?.id != state.track?.id || track?.art != state.track?.art {
+                lyrics = nil
+                lyricsError = nil
+                cover = nil
+                activityArtwork = nil
+                mediaID = UUID()
+            }
+            track = state.track
+        }
+    }
+
+    func rescanLibrary() {
+        guard let client, scanTask == nil else { return }
+        let id = UUID()
+        scanID = id
+        scanMessage = nil
+        scanStatus = nil
+        scanTask = Task {
+            defer {
+                if scanID == id {
+                    scanTask = nil
+                    scanStatus = nil
+                }
+            }
+            do {
+                try await client.rescanLibrary()
+                let deadline = ContinuousClock.now.advanced(by: .seconds(300))
+                repeat {
+                    try await Task.sleep(for: .seconds(1))
+                    let info = try await client.info()
+                    try Task.checkCancellation()
+                    guard scanID == id else { return }
+                    scanStatus = info.library
+                    if info.library?.state != "scanning" {
+                        libraryRevision = UUID()
+                        scanMessage = "Card scan complete."
+                        return
+                    }
+                } while ContinuousClock.now < deadline
+                scanMessage = "The Q2 is still scanning. Refresh Library when it finishes."
+            } catch {
+                guard !Task.isCancelled, scanID == id else { return }
+                scanMessage = error.localizedDescription
             }
         }
     }
@@ -94,33 +234,67 @@ final class DeckSession {
     func loadMedia() async {
         let generation = mediaID
         guard let client, let track else { return }
-        async let image: Data? = loadArtwork(track.art, from: client)
-        if let id = track.id, !id.isEmpty {
-            do {
-                let text = try await client.lyrics(for: id)
-                if !Task.isCancelled, mediaID == generation { lyrics = text }
-            } catch {
-                if !Task.isCancelled, mediaID == generation {
-                    if case DeckError.missing = error { lyrics = DeckLyrics(synced: false, lines: []) }
-                    else { lyricsError = "Lyrics couldn't be loaded." }
-                }
+        async let captions: Void = loadLyrics(for: track.id, from: client, generation: generation)
+        if let path = track.art {
+            let data = try? await client.artwork(path)
+            if !Task.isCancelled, mediaID == generation {
+                let image = data.flatMap { UIImage(data: $0) }
+                cover = image
+                activityArtwork = DeckLiveActivity.artworkThumbnail(image)
             }
         }
-        let data = await image
-        if !Task.isCancelled, mediaID == generation {
-            cover = data.flatMap { UIImage(data: $0) }
-        }
+        await captions
     }
 
-    private func loadArtwork(_ path: String?, from client: DeckClient) async -> Data? {
-        guard let path else { return nil }
-        return try? await client.artwork(path)
+    private func loadLyrics(for id: String?, from client: DeckClient, generation: UUID) async {
+        guard let id, !id.isEmpty else { return }
+        do {
+            let text = try await client.lyrics(for: id)
+            if !Task.isCancelled, mediaID == generation { lyrics = text }
+        } catch {
+            guard !Task.isCancelled, mediaID == generation else { return }
+            if case DeckError.missing = error { lyrics = DeckLyrics(synced: false, lines: []) }
+            else { lyricsError = "Lyrics couldn't be loaded." }
+        }
     }
 
     func send(_ command: DeckCommand) async {
         guard let client else { return }
         do { try await client.command(command) }
         catch is CancellationError {}
-        catch { commandIssue = error.localizedDescription }
+        catch {
+            if self.link == client.link { commandIssue = error.localizedDescription }
+        }
+    }
+
+    func canPlay(_ track: DeckLibrary.Track) -> Bool {
+        online || (syncLink.connected && syncLink.playRequest == nil && track.cardPath != nil)
+    }
+
+    func play(_ track: DeckLibrary.Track, wifiCommand: DeckCommand) async {
+        if syncLink.connected, let path = track.cardPath {
+            syncLink.play(path: path, title: track.t)
+        } else {
+            await send(wifiCommand)
+        }
+    }
+
+    static let queueLimit = 5_000
+
+    func playSongs(_ tracks: [DeckLibrary.Track], startingAt index: Int = 0) async {
+        guard tracks.indices.contains(index) else { return }
+        let first = min(index, max(0, tracks.count - Self.queueLimit))
+        let ids = tracks.dropFirst(first).prefix(Self.queueLimit).map(\.id)
+        await play(tracks[index], wifiCommand: DeckCommand(op: "play", tracks: ids, start: index - first))
+    }
+
+    func playAlbum(_ album: DeckLibrary.Album, tracks: [DeckLibrary.Track], startingAt index: Int) async {
+        guard tracks.indices.contains(index) else { return }
+        let track = tracks[index]
+        if syncLink.connected, let path = track.cardPath {
+            syncLink.playAlbum(path: path, title: album.title, paths: Set(tracks.compactMap(\.cardPath)))
+        } else {
+            await playSongs(tracks, startingAt: index)
+        }
     }
 }

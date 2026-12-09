@@ -1,4 +1,4 @@
-# Contributing to EQ Studio for iPhone and iPad
+# Contributing to Q2 Studio
 
 Thanks for helping! A few things keep the project healthy.
 
@@ -28,7 +28,7 @@ Short, conventional messages such as `fix(eq): …` or `feat(presets): …`, wit
 - Every change goes on its own branch and into **`develop`** through a pull request. Run `scripts/test.sh` first.
 - **To release:** on `develop`, set the version and build with `scripts/set-version.sh X.Y.Z BUILD` and commit,
   then open a pull request from `develop` into `main`. **Merge it with a regular merge, not squash**: GitHub then
-  publishes "EQ Studio X.Y.Z (BUILD)" (tag `vX.Y.Z`, or `vX.Y.Z-BUILD` for a later build of the same version)
+  publishes "Q2 Studio X.Y.Z (BUILD)" (tag `vX.Y.Z`, or `vX.Y.Z-BUILD` for a later build of the same version)
   with the source code and notes listing every change since the previous release. The app itself is
   distributed only through TestFlight and the App Store.
 - Docs-only changes don't start a release.

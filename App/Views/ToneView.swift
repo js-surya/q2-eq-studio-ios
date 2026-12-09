@@ -37,59 +37,64 @@ struct ToneView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Picker("Output", selection: $output) {
-                    ForEach(Output.allCases) { choice in
-                        Text(choice.rawValue).tag(choice).disabled(choice == .q2 && !supportsQ2)
+                Group {
+                    Section {
+                        Picker("Output", selection: $output) {
+                            ForEach(Output.allCases) { choice in
+                                Text(choice.rawValue).tag(choice).disabled(choice == .q2 && !supportsQ2)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .disabled(running || stopping)
+                    }
+                    Section("Tone") {
+                        LabeledContent("Frequency", value: "\(Int(frequency)) Hz")
+                        Slider(value: .init(get: { log10(frequency) }, set: { frequency = pow(10, $0).rounded() }),
+                               in: log10(20)...log10(20_000))
+                            .accessibilityLabel("Frequency")
+                            .accessibilityValue("\(Int(frequency)) hertz")
+                        LabeledContent("Level", value: "\(Int(level)) dBFS")
+                        Slider(value: $level, in: -60 ... -12, step: 1)
+                            .accessibilityLabel("Level")
+                            .accessibilityValue("\(Int(level)) decibels")
+                        Picker("Channel", selection: $side) {
+                            ForEach(Side.allCases) { Text($0.title).tag($0) }
+                        }
+                    }
+                    .disabled(running || stopping)
+                    Section {
+                        Button(running ? "Stop Tone" : "Start Tone", systemImage: running ? "stop.fill" : "play.fill") {
+                            if running { stop() }
+                            else if output == .q2 { confirmsQ2 = true }
+                            else { startLocal() }
+                        }
+                        .disabled(stopping)
+                        if remoteLoop != nil {
+                            Text(remoteUp ? "Playing on Q2. Hold Back on the Q2 to quit." :
+                                  "On the Q2, open Library → Apps → EQ Studio → Tone Generator.")
+                                .foregroundStyle(.secondary)
+                        }
+                        if let error { Text(error).foregroundStyle(.secondary) }
+                    } footer: {
+                        if !supportsQ2 {
+                            Text("To play tones on the Q2, connect EQ Studio 1.5 or later on firmware with screen support.")
+                        }
                     }
                 }
-                .pickerStyle(.segmented)
-                .disabled(running || stopping)
-                Section("Tone") {
-                    LabeledContent("Frequency", value: "\(Int(frequency)) Hz")
-                    Slider(value: .init(get: { log10(frequency) }, set: { frequency = pow(10, $0).rounded() }),
-                           in: log10(20)...log10(20_000))
-                        .accessibilityLabel("Frequency")
-                        .accessibilityValue("\(Int(frequency)) hertz")
-                    LabeledContent("Level", value: "\(Int(level)) dBFS")
-                    Slider(value: $level, in: -60 ... -12, step: 1)
-                        .accessibilityLabel("Level")
-                        .accessibilityValue("\(Int(level)) decibels")
-                    Picker("Channel", selection: $side) {
-                        ForEach(Side.allCases) { Text($0.title).tag($0) }
-                    }
-                }
-                .disabled(running || stopping)
-                Section {
-                    Button(running ? "Stop Tone" : "Start Tone", systemImage: running ? "stop.fill" : "play.fill") {
-                        if running { stop() }
-                        else if output == .q2 { confirmsQ2 = true }
-                        else { startLocal() }
-                    }
-                    .disabled(stopping)
-                    if remoteLoop != nil {
-                        Text(remoteUp ? "Playing on Q2. Hold Back on the Q2 to quit." :
-                              "On the Q2, open Library → Apps → EQ Studio → Tone Generator.")
-                            .foregroundStyle(.secondary)
-                    }
-                    if let error { Text(error).foregroundStyle(.secondary) }
-                } footer: {
-                    if !supportsQ2 {
-                        Text("To play tones on the Q2, connect EQ Studio 1.5 or later on firmware with screen support.")
-                    }
-                }
+                .listRowBackground(Color.rowBackgroundBase)
             }
+            .basePalette()
             .navigationTitle("Tone Generator")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .confirmationDialog("Play a tone on the Q2?", isPresented: $confirmsQ2, titleVisibility: .visible) {
                 Button("Prepare Q2 Tone") { startRemote() }
             } message: { Text("Opening Tone Generator on the Q2 pauses its music and uses the selected audio output.") }
-            .task {
-                if let link = studio.link {
-                    let state = try? await Q2Client(link: link).state()
-                    supportsQ2 = state?.tone?.q2 == true
-                }
+            .task(id: studio.client) {
+                let state = try? await studio.client?.state()
+                if !Task.isCancelled { supportsQ2 = state?.tone?.q2 == true }
             }
+            .onChange(of: studio.client) { if remoteLoop != nil { stop() } }
             .onDisappear { stop() }
             .onChange(of: phase) { if phase != .active { stop() } }
         }
@@ -131,8 +136,7 @@ struct ToneView: View {
     }
 
     private func startRemote() {
-        guard remoteLoop == nil, !stopping, let link = studio.link else { return }
-        let client = Q2Client(link: link)
+        guard remoteLoop == nil, !stopping, let client = studio.client else { return }
         remoteClient = client
         let settings = tone(rate: 44_100)
         error = nil

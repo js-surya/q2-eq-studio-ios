@@ -1,15 +1,15 @@
 <p align="center">
-  <img src="docs/screenshots/icon.png" width="128" height="128" alt="EQ Studio's icon">
+  <img src="docs/screenshots/icon.png" width="128" height="128" alt="Q2 Studio app icon">
 </p>
 
-<h1 align="center">EQ Studio for iPhone and iPad</h1>
+<h1 align="center">Q2 Studio</h1>
 
-<p align="center"><strong>Your Q2's EQ, in your hand.</strong></p>
+<p align="center"><strong>Playback &amp; EQ for Q2</strong></p>
 
 <p align="center">
-  A native iPhone and iPad app for <a href="https://github.com/DiamondBond/q2-eq-studio">EQ Studio</a>, the
-  <a href="https://github.com/DiamondBond/q2-pod">Q2 Pod</a> app that edits the Shanling Q2's parametric EQ.<br>
-  Shape the curve, pick a preset for your headphones, and hear it on the Q2 as you go.
+  Control your Shanling Q2 from iPhone and iPad. Tune its sound with
+  <a href="https://github.com/DiamondBond/q2-eq-studio">EQ Studio</a>, or use
+  <a href="https://github.com/DiamondBond/q2-deck">Deck</a> to browse your library and control playback.
 </p>
 
 <p align="center">
@@ -62,17 +62,17 @@
 
 ## Deck and Mixtape
 
-Tap the workspace name at the top to switch between **EQ Studio**, **Deck**, and **Mixtape**. Each workspace
-keeps its place, and the current Q2 track follows you between Deck and Mixtape.
+Tap the workspace name at the top to switch between **EQ Studio** and **Deck**. Choose the startup workspace in Settings.
 
-Open [Deck](https://github.com/DiamondBond/q2-deck) on the Q2 under Library → Apps, then use its own QR code or
-address and PIN to connect. Deck controls playback on Q2 Pod 1.9.6 or later and opens on Now Playing. Lyrics
-from the song's sidecar or tags sit below the cover. Expand them to follow along and tap a timed line to seek.
-Open **Deck Options → Library** to browse the card. The bottom row opens Lyrics, the Q2's current output, or Up Next.
+- **Now Playing & Queue:** Open [Deck](https://github.com/DiamondBond/q2-deck) on the Q2 under Library → Apps and connect with its QR code or address and PIN (on Wi-Fi or Tailscale). View synchronized or static lyrics below the artwork (tap a timed line to seek), drag tracks to reorder **Up Next** when Repeat All is active, and open **Live Q2** to mirror the player's screen and click wheel with haptics.
+- **Library & Mixes:** Browse and search Songs, Albums, Artists, Genres, Folders, Playlists, and [Mixtape](https://github.com/DiamondBond/q2-mixtape) mixes across iPhone, iPhone Duo, and iPad layouts, with optional **Follow Q2 Accent** theming in Settings.
+- **SyncLink Bluetooth:** Pair over BLE (**Settings → Find Nearby Q2** or **Library → Deck Connection**) to control Q2 playback and browse your cached offline library when away from Wi-Fi.
+- **Dynamic Island, Lock Screen & Control Center:** Control Play/Pause, Next/Previous, and Favourites from the Lock Screen platter, compact/expanded Dynamic Island, and Control Center controls.
 
-Install [Mixtape](https://github.com/DiamondBond/q2-mixtape) on the Q2 with support for Deck's Mixes API to
-generate, play, re-roll and save your mixes. Deck and Mixtape use the Q2's card library. Deck's pairing is stored
-separately from EQ Studio's.
+With EQ Studio installed on the Q2's card, the native EQ Studio workspace can use the same Deck pairing
+for live EQ and card presets. Open EQ Studio after pairing Deck. If the app already has a standalone EQ
+pairing under a different address, choose **Settings → Use Deck for EQ** to switch. **Use Standalone EQ**
+switches back to your saved standalone pairing whenever you want to open EQ Studio directly on the Q2.
 
 The **Tone Generator** in EQ plays on this device or prepares a tone for **Library → Apps → EQ Studio → Tone
 Generator** on the Q2. Q2 output needs EQ Studio 1.5 or later and firmware with screen support.
@@ -80,12 +80,12 @@ Generator** on the Q2. Q2 output needs EQ Studio 1.5 or later and firmware with 
 ## Download
 
 Join the **[TestFlight beta](https://testflight.apple.com/join/FEpafpXF)** on your iPhone or iPad: open the link on the
-device and follow the steps. EQ Studio is distributed through TestFlight (and later the App Store), or build it
+device and follow the steps. Q2 Studio is distributed through TestFlight (and later the App Store), or build it
 yourself (below); [Releases](../../releases) list what changed in each version.
 
 ## Requirements
 
-- A Shanling Q2 with [Q2 Pod](https://github.com/DiamondBond/q2-pod) and [EQ Studio](https://github.com/DiamondBond/q2-eq-studio) (from its App Store); a Q2 Pod with live EQ plays changes as you make them
+- A Shanling Q2 with [Q2 Pod](https://github.com/DiamondBond/q2-pod), plus [EQ Studio](https://github.com/DiamondBond/q2-eq-studio) and/or [Deck](https://github.com/DiamondBond/q2-deck) ([Mixtape](https://github.com/DiamondBond/q2-mixtape) optional for mixes)
 - iOS / iPadOS 26 or later
 
 ## Build
@@ -114,7 +114,9 @@ scripts/test.sh
 | Path | What's there |
 |---|---|
 | `Packages/EQCore` | The EQ logic, as a Swift package: EQ Studio's `web/eq.js` (a preset's text, the Q2's limits, the curve), `formats.js`, `poweramp.js`, `squig.js` and `fit.js`, each with its tests, which also read back every AutoEq preset |
-| `App/` | The app: talking to EQ Studio, the EQ, Presets, Response, Card and Settings |
+| `App/` | The app: EQ Studio, Deck player/library, Mixtape, SyncLink Bluetooth, Live Q2 remote, and Settings |
+| `Widgets/` | WidgetKit extension for Dynamic Island, Lock Screen Live Activities, and Control Center controls |
+| `Shared/` | Shared `DeckActivityAttributes` and `AppIntents` (`DeckPlaybackIntent`, `OpenDeckIntent`) |
 | `Config/` | Build settings; your signing team goes in `Signing.xcconfig` (gitignored) |
 | `docs/` | Screenshots, the [privacy policy](docs/PRIVACY.md) and the [App Store notes](docs/APP_STORE.md) |
 
@@ -137,8 +139,8 @@ Bug reports and ideas are welcome. Please use the [issue forms](../../issues/new
 
 Made with ❤️ by [Surya JS](https://github.com/js-surya).
 
-- **[EQ Studio](https://github.com/DiamondBond/q2-eq-studio)** by [DiamondBond](https://github.com/DiamondBond), GPL-3.0: every feature here, the API it talks to, and the icon, which is EQ Studio's own
-- **[Q2 Pod](https://github.com/DiamondBond/q2-pod)** by DiamondBond and its contributors: the firmware that plays the EQ
+- **[EQ Studio](https://github.com/DiamondBond/q2-eq-studio)** & **[Deck](https://github.com/DiamondBond/q2-deck)** by [DiamondBond](https://github.com/DiamondBond), GPL-3.0: EQ/Deck/Mixtape integration, APIs, and app icon
+- **[Q2 Pod](https://github.com/DiamondBond/q2-pod)** by DiamondBond and its contributors: the firmware powering EQ Studio, Deck, and SyncLink
 - **Q2 Theme Studio** by [tyleree](https://github.com/tyleree), GPL-3.0: EQ Studio's EQ, whose logic `EQCore` ports
 - **[AutoEq](https://github.com/jaakkopasanen/AutoEq)** by Jaakko Pasanen, MIT: the presets ([licence](Packages/EQCore/Tests/EQCoreTests/AUTOEQ-LICENSE.txt))
 - **[squig.link](https://squig.link)** and its reviewers: the measurements and targets

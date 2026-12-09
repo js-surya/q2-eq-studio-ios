@@ -12,10 +12,21 @@ import SwiftUI
 @MainActor @Observable
 final class Studio {
     // MARK: The Q2
-    var link: Q2Link? {
-        didSet { client = link.map(Q2Client.init) }
-    }
+    var link: Q2Link? { client?.link }
     private(set) var client: Q2Client?
+    private(set) var standaloneLink: Q2Link?
+    private(set) var deckEQLink: Q2Link?
+    private(set) var checkingDeckEQ = false
+    var usesDeckForEQ: Bool { client?.route == .deck }
+
+    private var pairedDeckLink: Q2Link?
+    private var deckCheckID = UUID()
+    private var connectionID = UUID()
+    private enum ConnectionChoice: String { case standalone, deck }
+    private var connectionPreference = UserDefaults.standard.string(forKey: "eq.connection")
+        .flatMap(ConnectionChoice.init(rawValue:)) {
+        didSet { UserDefaults.standard.set(connectionPreference?.rawValue, forKey: "eq.connection") }
+    }
 
     let response = Response()
 
@@ -82,10 +93,10 @@ final class Studio {
     }
 
     init() {
-        link = LinkStore.load()
+        standaloneLink = LinkStore.load()
         #if DEBUG
         // For the simulator, which has no camera: EQS_LINK=<the QR code's link> signs in at launch.
-        if let s = ProcessInfo.processInfo.environment["EQS_LINK"], let l = Q2Link(scanned: s) { link = l }
+        if let s = ProcessInfo.processInfo.environment["EQS_LINK"], let l = Q2Link(scanned: s) { standaloneLink = l }
         // And EQS_ADDR with EQS_PIN signs in with the PIN, as the form does.
         let env = ProcessInfo.processInfo.environment
         if let a = env["EQS_ADDR"], let pin = env["EQS_PIN"], let base = Q2Link.base(typed: a) {
@@ -94,7 +105,7 @@ final class Studio {
             }
         }
         #endif
-        client = link.map(Q2Client.init)
+        client = connectionPreference == .deck ? nil : standaloneLink.map { Q2Client(link: $0) }
         // The preset as it was left, as the page keeps it: the Q2's replaces it once it answers.
         if let d = UserDefaults.standard.data(forKey: Studio.storeKey), let kept = try? JSONDecoder().decode(Preset.self, from: d) {
             preset = normalize(kept)
@@ -124,25 +135,93 @@ final class Studio {
     func connect(_ link: Q2Link) {
         buzz(.success)
         LinkStore.save(link)
-        // An EQ made without a Q2 stays one undo away once the Q2's own EQ comes in.
-        let fromTrying = trying
-        trying = false
-        self.link = link
-        live = LiveState()
-        keepOnFirst = fromTrying
-        if !fromTrying {
-            history = []
-            future = []
-        }
-        Task { await readState(first: true) }
+        standaloneLink = link
+        connectionPreference = .standalone
+        updateEQConnection()
     }
 
     func disconnect() {
         LinkStore.forget()
         trying = false
-        link = nil
+        standaloneLink = nil
+        connectionPreference = nil
+        updateEQConnection()
+    }
+
+    func useDeckForEQ() {
+        guard deckEQLink != nil else { return }
+        connectionPreference = .deck
+        updateEQConnection()
+    }
+
+    func useStandaloneEQ() {
+        guard standaloneLink != nil else { return }
+        connectionPreference = .standalone
+        updateEQConnection()
+    }
+
+    func checkDeckEQ(_ deckLink: Q2Link?) async {
+        let checkID = UUID()
+        deckCheckID = checkID
+        if pairedDeckLink != deckLink {
+            pairedDeckLink = deckLink
+            deckEQLink = nil
+            updateEQConnection()
+        }
+        guard let deckLink else {
+            checkingDeckEQ = false
+            updateEQConnection()
+            return
+        }
+        checkingDeckEQ = true
+        defer { if deckCheckID == checkID { checkingDeckEQ = false } }
+        do {
+            let installed = try await DeckClient(link: deckLink).hasEQStudio()
+            guard !Task.isCancelled, deckCheckID == checkID else { return }
+            deckEQLink = installed ? deckLink : nil
+        } catch {
+            guard !Task.isCancelled, deckCheckID == checkID else { return }
+            if sameStandaloneHost(as: deckLink) { deckEQLink = nil }
+        }
+        updateEQConnection()
+    }
+
+    private func sameStandaloneHost(as deckLink: Q2Link) -> Bool {
+        guard standaloneLink != nil, let host = deckLink.base.host()?.lowercased() else { return false }
+        return ([standaloneLink?.base].compactMap { $0 } + LinkStore.addresses)
+            .contains { $0.host()?.lowercased() == host }
+    }
+
+    private func updateEQConnection() {
+        let sharedHost = pairedDeckLink.map { sameStandaloneHost(as: $0) } ?? false
+        let next: Q2Client?
+        if let deckEQLink, connectionPreference != .standalone,
+           connectionPreference == .deck || standaloneLink == nil || sharedHost {
+            next = Q2Client(link: deckEQLink, route: .deck)
+        } else if connectionPreference == .deck, pairedDeckLink != nil, !sharedHost {
+            next = nil
+        } else {
+            next = standaloneLink.map { Q2Client(link: $0) }
+        }
+        guard next != client else { return }
+
+        let preserveHistory = trying || (sharedHost && next != nil && client != nil && client?.route != next?.route)
+        connectionID = UUID()
+        client = next
+        busy = false
+        queue.removeAll()
+        sent = nil
+        calm?.cancel()
         live = LiveState()
         cardFiles = []
+        cardError = nil
+        cardLoading = false
+        keepOnFirst = preserveHistory
+        if !preserveHistory {
+            history = []
+            future = []
+        }
+        if next != nil { trying = false }
     }
 
     // MARK: The preset and its history
@@ -336,11 +415,13 @@ final class Studio {
 
     private func pump() {
         guard !busy, !queue.isEmpty, let client else { return }
+        let sendingConnection = connectionID
         let item = queue.removeFirst()
         busy = true
         if !live.sending { live.sending = true }
         calm?.cancel()
-        Task {
+        Task { [self] in
+            guard connectionID == sendingConnection else { return }
             var failure: String?
             do {
                 let r: SendResult
@@ -348,6 +429,7 @@ final class Studio {
                 case .eq(let t): r = try await client.putEQ(t)
                 case .mode(let on): r = try await client.putMode(on: on)
                 }
+                guard connectionID == sendingConnection else { return }
                 if !r.ok {
                     let why = r.error ?? ""
                     failure = why.range(of: #"^line \d"#, options: [.regularExpression, .caseInsensitive]) != nil
@@ -356,10 +438,12 @@ final class Studio {
                     live.mode = mode
                 }
             } catch Q2Error.local {
+                guard connectionID == sendingConnection else { return }
                 goLocal()
             } catch {
                 failure = error.localizedDescription
             }
+            guard connectionID == sendingConnection else { return }
             busy = false
             if let failure, queue.isEmpty {
                 switch item {
@@ -404,18 +488,22 @@ final class Studio {
     /// while this device was away replaces this one's, unless an edit is on its way.
     func readState(first: Bool = false, moved: Bool = false) async {
         guard let client else { return }
+        let readingConnection = connectionID
         let state: Q2State
         do {
             state = try await client.state()
         } catch {
+            guard !Task.isCancelled, connectionID == readingConnection, self.client == client else { return }
             if !moved, let e = error as? Q2Error, e == .unreachable || e == .timeout, await moveToAnotherAddress() {
                 await readState(first: first, moved: true)
                 return
             }
+            guard !Task.isCancelled, connectionID == readingConnection, self.client == client else { return }
             live.known = true
             setError(error.localizedDescription) { [weak self] in Task { await self?.readState(first: first) } }
             return
         }
+        guard !Task.isCancelled, connectionID == readingConnection, self.client == client else { return }
         live.known = true
         if !state.live {
             goLocal()
@@ -437,19 +525,22 @@ final class Studio {
 
     /// This Q2 at another address it was reached at before (Wi-Fi or Tailscale), if one answers now.
     private func moveToAnotherAddress() async -> Bool {
-        guard let link else { return false }
+        guard let client, client.route == .standalone else { return false }
+        let link = client.link
         for base in LinkStore.addresses where base != link.base {
             let other = Q2Link(base: base, key: link.key)
             if (try? await Q2Client(link: other).state()) != nil {
+                guard !Task.isCancelled, self.client == client else { return false }
                 LinkStore.save(other)
-                self.link = other
+                standaloneLink = other
+                self.client = Q2Client(link: other)
                 return true
             }
         }
         return false
     }
 
-    var addresses: [URL] { LinkStore.addresses }
+    var addresses: [URL] { usesDeckForEQ ? [] : LinkStore.addresses }
 
     /// The Q2's PEQ, as this device's preset, keeping the name; the first time without an undo step.
     /// Set by connect() after trying without a Q2: the Q2's EQ comes in with the tried one under Undo.
@@ -553,12 +644,16 @@ final class Studio {
 
     func loadCard() async {
         guard let client else { return }
+        let readingConnection = connectionID
         cardLoading = true
-        defer { cardLoading = false }
+        defer { if connectionID == readingConnection { cardLoading = false } }
         do {
-            cardFiles = try await client.cardList()
+            let files = try await client.cardList()
+            guard !Task.isCancelled, connectionID == readingConnection else { return }
+            cardFiles = files
             cardError = nil
         } catch {
+            guard !Task.isCancelled, connectionID == readingConnection else { return }
             cardError = error.localizedDescription
         }
     }
@@ -566,8 +661,11 @@ final class Studio {
     /// Opens a preset from the card; nil when it opened, else why not.
     func open(_ file: CardFile) async -> String? {
         guard let client else { return Q2Error.unreachable.localizedDescription }
+        let readingConnection = connectionID
         do {
-            return open(text: try await client.cardGet(file.file), name: nameOfFile(file.file), from: "from the card")
+            let text = try await client.cardGet(file.file)
+            guard connectionID == readingConnection else { return "The EQ connection changed. Open the preset again." }
+            return open(text: text, name: nameOfFile(file.file), from: "from the card")
         } catch {
             return error.localizedDescription
         }
@@ -655,9 +753,10 @@ final class Studio {
 
     func delete(_ file: CardFile) async -> String? {
         guard let client else { return Q2Error.unreachable.localizedDescription }
+        let deletingConnection = connectionID
         do {
             try await client.cardDelete(file.file)
-            cardFiles.removeAll { $0.id == file.id }
+            if connectionID == deletingConnection { cardFiles.removeAll { $0.id == file.id } }
             return nil
         } catch {
             return error.localizedDescription

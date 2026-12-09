@@ -5,6 +5,7 @@
 # Usage: scripts/archive.sh [--upload]
 set -euo pipefail
 cd "$(dirname "$0")/.."
+export PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 
 version=$(scripts/version.sh); build=$(scripts/version.sh --build)
 archive="dist/EQStudio-$version-$build.xcarchive"
@@ -19,4 +20,4 @@ if [ "${1:-}" = "--upload" ]; then
 fi
 xcodebuild -exportArchive -archivePath "$archive" -exportPath "dist/$version-$build" \
     -exportOptionsPlist "$options" -allowProvisioningUpdates -quiet
-echo "EQ Studio $version ($build): $( [ "${1:-}" = "--upload" ] && echo "uploaded to App Store Connect" || echo "dist/$version-$build" )"
+echo "Q2 Studio $version ($build): $( [ "${1:-}" = "--upload" ] && echo "uploaded to App Store Connect" || echo "dist/$version-$build" )"

@@ -141,7 +141,12 @@ struct CardView: View {
             if case .success = result, let f = exportFile { studio.say(["Saved \(f.name).", f.notes].filter { !$0.isEmpty }.joined(separator: " ")) }
             exportFile = nil
         }
-        .task { await studio.loadCard() }
+        .task(id: studio.client) { await studio.loadCard() }
+        .onChange(of: studio.client) {
+            saving = false
+            taken = nil
+            deleting = nil
+        }
         .refreshable { await studio.loadCard() }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText, .text, .json]) { result in
             guard case .success(let url) = result else { return }
@@ -348,8 +353,10 @@ struct PasteSheet: View {
                 } footer: {
                     Text("A preset's text, as Equalizer APO, AutoEq and PEQdB write it, or a preset exported from Poweramp.")
                 }
+                .listRowBackground(Color.rowBackgroundBase)
             }
             .formStyle(.grouped)
+            .basePalette()
             .navigationTitle("Paste an EQ")
             .toolbarTitleDisplayMode(.inline)
             .toolbar {

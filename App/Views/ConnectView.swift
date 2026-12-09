@@ -6,13 +6,12 @@ import VisionKit
 
 struct ConnectView: View {
     @Environment(Studio.self) private var studio
+    let connectThroughDeck: () -> Void
     @State private var scanning = false
     @State private var typing = false
     @State private var shown = false
 
     var body: some View {
-        // The icon and name in the middle of the screen, what to do at its foot, in reach of a thumb: one
-        // hint, one button, two quiet links. The backdrop drifts behind; it scrolls only when type is large.
         GeometryReader { geo in
             ScrollView {
                 VStack(spacing: 0) {
@@ -31,8 +30,8 @@ struct ConnectView: View {
                         .scaleEffect(shown ? 1 : 0.85)
                         .accessibilityHidden(true)
                         VStack(spacing: 8) {
-                            Text("EQ Studio").font(.system(.largeTitle, design: .rounded, weight: .bold))
-                            Text("Shape your Q2's sound, and hear it as you go.")
+                            Text("Q2 Studio").font(.system(.largeTitle, design: .rounded, weight: .bold))
+                            Text("Tune your Q2 and control playback from this device.")
                                 .font(.body)
                                 .foregroundStyle(.secondary)
                                 .multilineTextAlignment(.center)
@@ -65,6 +64,8 @@ struct ConnectView: View {
                         }
                         .font(.subheadline.weight(.medium))
                         .buttonStyle(.borderless)
+                        Button("Connect Through Deck", systemImage: "ipod", action: connectThroughDeck)
+                            .buttonStyle(.glass)
                     }
                     .frame(maxWidth: 420)
                     .offset(y: shown ? 0 : 16)
@@ -587,7 +588,7 @@ struct QRScanner: UIViewControllerRepresentable {
                 }
                 guard let self, !Task.isCancelled, self.view.window != nil else { return }
                 guard authorized else {
-                    self.unavailable("Allow camera access for EQ Studio in Settings, or enter the PIN.")
+                    self.unavailable("Allow camera access for Q2 Studio in Settings, or enter the PIN.")
                     return
                 }
                 self.startScanner()

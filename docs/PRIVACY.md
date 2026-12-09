@@ -1,9 +1,8 @@
-# EQ Studio for iPhone and iPad: Privacy Policy
+# Q2 Studio Privacy Policy
 
 _Last updated: 2026-11-24_
 
-EQ Studio for iPhone and iPad is an app for [EQ Studio](https://github.com/DiamondBond/q2-eq-studio), the Q2 Pod app
-that edits a Shanling Q2's EQ.
+Q2 Studio for iPhone and iPad pairs with EQ Studio and Deck on the Shanling Q2.
 
 **The app collects no data.** There is no analytics, tracking or advertising, no automatic crash reporting, and no
 server of the app's own.

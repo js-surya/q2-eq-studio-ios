@@ -1,0 +1,590 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import CoreBluetooth
+import Foundation
+import Observation
+
+/// Shanling Q2's built-in SyncLink BLE service. Deck's cached paths identify
+/// the files, and the Q2's player owns the audio and playback state.
+@MainActor @Observable
+final class SyncLinkRemote: NSObject {
+    struct Device: Identifiable {
+        let id: UUID
+        let name: String
+    }
+
+    private enum TrackLookup {
+        case song(query: String, fallback: String?)
+        case album(title: String, paths: Set<String>)
+    }
+
+    private(set) var devices: [Device] = []
+    private(set) var status = "Bluetooth disconnected"
+    private(set) var scanning = false
+    private(set) var connected = false
+    private(set) var trackPath: String?
+    private(set) var trackTitle: String?
+    private(set) var trackArtist: String?
+    private(set) var elapsedSeconds = 0
+    private(set) var durationSeconds = 0
+    private(set) var isPlaying = false
+    private(set) var playRequest: String?
+    private(set) var playError: String?
+
+    private static let service = CBUUID(string: "D33C")
+    private static let notify = CBUUID(string: "D351")
+    private static let write = CBUUID(string: "D353")
+    private static let lastDeviceIDKey = "deck.synclink.lastDeviceID"
+    private static let lastDeviceNameKey = "deck.synclink.lastDeviceName"
+    private static let restoreIdentifier = "me.suryajs.eqstudio.synclink"
+
+    private(set) var lastDeviceName: String? = UserDefaults.standard.string(forKey: "deck.synclink.lastDeviceName")
+    var canReconnectLast: Bool { !connected && !scanning && savedDeviceUUID != nil }
+
+    @ObservationIgnored private var manager: CBCentralManager?
+    @ObservationIgnored private var discovered: [UUID: CBPeripheral] = [:]
+    @ObservationIgnored private var peripheral: CBPeripheral?
+    @ObservationIgnored private var writer: CBCharacteristic?
+    @ObservationIgnored private var discoveryTimeout: Task<Void, Never>?
+    @ObservationIgnored private var playTimeout: Task<Void, Never>?
+    @ObservationIgnored private var statusRefresh: Task<Void, Never>?
+    @ObservationIgnored private var pendingReconnectID: UUID?
+    @ObservationIgnored var onPlaybackChange: (() -> Void)?
+    @ObservationIgnored private var sequence: UInt32 = 99
+    @ObservationIgnored private var statusStamp: UInt32?
+    @ObservationIgnored private var trackSearch: (stamp: UInt32, lookup: TrackLookup)?
+    @ObservationIgnored private var incoming: [UInt8] = []
+    @ObservationIgnored private var outgoing: [Data] = []
+
+    private var savedDeviceUUID: UUID? {
+        UserDefaults.standard.string(forKey: Self.lastDeviceIDKey).flatMap(UUID.init(uuidString:))
+    }
+
+    override init() {
+        super.init()
+        if savedDeviceUUID != nil {
+            ensureManager()
+        }
+    }
+
+    @discardableResult
+    private func ensureManager() -> CBCentralManager {
+        if let manager { return manager }
+        let created = CBCentralManager(delegate: self, queue: nil,
+                                       options: [CBCentralManagerOptionRestoreIdentifierKey: Self.restoreIdentifier])
+        manager = created
+        return created
+    }
+
+    func scan() {
+        disconnect()
+        devices.removeAll()
+        discovered.removeAll()
+        pendingReconnectID = nil
+        scanning = true
+        status = "Looking for a nearby Q2…"
+        beginScan(ensureManager())
+    }
+
+    func reconnectLastDevice() {
+        guard let uuid = savedDeviceUUID, !connected else { return }
+        disconnect()
+        pendingReconnectID = uuid
+        status = "Reconnecting to \(lastDeviceName ?? "Q2")…"
+        beginReconnect(ensureManager(), uuid: uuid)
+    }
+
+    func connect(to device: Device) {
+        guard let manager, let selected = discovered[device.id], peripheral == nil else { return }
+        manager.stopScan()
+        scanning = false
+        pendingReconnectID = nil
+        rememberDevice(id: device.id, name: device.name)
+        connect(peripheral: selected, via: manager, name: device.name)
+    }
+
+    private func connect(peripheral selected: CBPeripheral, via manager: CBCentralManager, name: String) {
+        peripheral = selected
+        selected.delegate = self
+        status = "Connecting to \(name)…"
+        manager.connect(selected)
+        setTimeout("Couldn't connect. Check that SyncLink is set to Bluetooth on your Q2.")
+    }
+
+    private func rememberDevice(id: UUID, name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        UserDefaults.standard.set(id.uuidString, forKey: Self.lastDeviceIDKey)
+        if !trimmed.isEmpty {
+            UserDefaults.standard.set(trimmed, forKey: Self.lastDeviceNameKey)
+            lastDeviceName = trimmed
+        }
+    }
+
+    func disconnect() {
+        let wasConnected = connected
+        discoveryTimeout?.cancel()
+        playTimeout?.cancel()
+        statusRefresh?.cancel()
+        pendingReconnectID = nil
+        manager?.stopScan()
+        if let peripheral { manager?.cancelPeripheralConnection(peripheral) }
+        peripheral = nil
+        writer = nil
+        scanning = false
+        connected = false
+        trackPath = nil
+        trackTitle = nil
+        trackArtist = nil
+        elapsedSeconds = 0
+        durationSeconds = 0
+        isPlaying = false
+        playRequest = nil
+        playError = nil
+        trackSearch = nil
+        statusStamp = nil
+        incoming.removeAll()
+        outgoing.removeAll()
+        status = "Bluetooth disconnected"
+        if wasConnected { onPlaybackChange?() }
+    }
+
+    func play(path: String, title: String) {
+        let filename = URL(filePath: path).deletingPathExtension().lastPathComponent
+        let query = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        play(path: path, using: .song(query: query.isEmpty ? filename : query,
+                                    fallback: query.isEmpty || query == filename ? nil : filename))
+    }
+
+    func playAlbum(path: String, title: String, paths: Set<String>) {
+        play(path: path, using: .album(title: title, paths: paths))
+    }
+
+    private func play(path: String, using lookup: TrackLookup) {
+        guard connected, playRequest == nil, path.hasPrefix("/mnt/mmc/"), path.utf8.count <= 4_096 else { return }
+        playTimeout?.cancel()
+        playRequest = path
+        playError = nil
+        searchForTrack(lookup)
+        playTimeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(6))
+            guard !Task.isCancelled, let self, self.playRequest == path else { return }
+            self.failPlay("The Q2 didn't confirm the track. Refresh the saved library over Wi-Fi if files have changed.")
+        }
+    }
+
+    private func searchForTrack(_ lookup: TrackLookup) {
+        let stamp: UInt32
+        switch lookup {
+        case let .song(query, _):
+            stamp = send(0x80, kind: 6, payload: SyncLinkMessage.string(1, query) + SyncLinkMessage.number(4, 50))
+        case let .album(title, _):
+            stamp = send(0x21, kind: 2, payload: SyncLinkMessage.number(2, 50) + SyncLinkMessage.string(3, title))
+        }
+        trackSearch = (stamp, lookup)
+    }
+
+    private func finishSearch(stamp: UInt32, command: UInt8, payload: [UInt8]) {
+        guard let trackSearch, trackSearch.stamp == stamp, let path = playRequest else { return }
+        let songs: [[UInt8]]
+        switch trackSearch.lookup {
+        case .song:
+            guard command == 0x81 else { return }
+            songs = SyncLinkMessage.repeatedBytes(5, in: payload)
+        case let .album(_, paths):
+            guard command == 0x22 else { return }
+            songs = SyncLinkMessage.repeatedBytes(2, in: payload)
+            let count = SyncLinkMessage.integer(1, in: payload) ?? UInt64(songs.count)
+            guard count <= UInt64(paths.count),
+                  songs.allSatisfy({ SyncLinkMessage.text(3, in: $0).map(paths.contains) == true }) else {
+                failPlay("The Q2 returned a different album list. Refresh Library over Wi-Fi or pick the track from Songs.")
+                return
+            }
+        }
+        guard let index = songs.firstIndex(where: { SyncLinkMessage.text(3, in: $0) == path }) else {
+            if case let .song(_, fallback?) = trackSearch.lookup {
+                searchForTrack(.song(query: fallback, fallback: nil))
+            } else {
+                failPlay("This track isn't in the Q2's music index. Scan the card on the Q2 and try again.")
+            }
+            return
+        }
+        // The firmware selects by index within its own search results. The SD path verifies the match.
+        self.trackSearch = nil
+        var fields: [UInt8]
+        switch trackSearch.lookup {
+        case .song:
+            fields = SyncLinkMessage.number(1, 18)
+        case let .album(title, _):
+            let song = songs[index]
+            var keyword: [UInt8] = []
+            if let artist = SyncLinkMessage.text(5, in: song) { keyword += SyncLinkMessage.string(2, artist) }
+            if let genre = SyncLinkMessage.text(7, in: song) { keyword += SyncLinkMessage.string(6, genre) }
+            keyword += SyncLinkMessage.string(8, SyncLinkMessage.text(6, in: song) ?? title)
+            fields = SyncLinkMessage.number(1, 8) + SyncLinkMessage.blob(2, keyword)
+        }
+        fields += SyncLinkMessage.string(3, path)
+        if index != 0 { fields += SyncLinkMessage.number(4, UInt64(index)) }
+        if case let .song(query, _) = trackSearch.lookup { fields += SyncLinkMessage.string(8, query) }
+        send(0x18, payload: fields)
+    }
+
+    func clearPlayError() { playError = nil }
+
+    private func failPlay(_ message: String) {
+        playTimeout?.cancel()
+        trackSearch = nil
+        playRequest = nil
+        playError = message
+    }
+
+    @discardableResult
+    func togglePlayback() -> Task<Void, Never>? {
+        guard connected else { return nil }
+        send(0x13, payload: isPlaying ? SyncLinkMessage.number(1, 5) : [])
+        return scheduleStatusRefresh(includeTrack: false)
+    }
+
+    func skip(forward: Bool) {
+        guard connected else { return }
+        send(0x13, payload: SyncLinkMessage.number(1, forward ? 1 : 2))
+        scheduleStatusRefresh(includeTrack: true)
+    }
+
+    @discardableResult
+    private func scheduleStatusRefresh(includeTrack: Bool) -> Task<Void, Never> {
+        statusRefresh?.cancel()
+        let refresh = Task<Void, Never> { [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, let self, connected else { return }
+            if includeTrack { _ = send(0x0b) }
+            statusStamp = send(0x23)
+        }
+        statusRefresh = refresh
+        return refresh
+    }
+
+    private func beginScan(_ manager: CBCentralManager) {
+        switch manager.state {
+        case .poweredOn:
+            manager.scanForPeripherals(withServices: [Self.service])
+            setTimeout("No Q2 found. Check that SyncLink is set to Bluetooth on your Q2.")
+        case .poweredOff: fail("Turn on Bluetooth to connect to your Q2.")
+        case .unauthorized: fail("Allow Bluetooth for Q2 Studio in iPhone Settings.")
+        case .unsupported: fail("Bluetooth isn't available on this device.")
+        default: break
+        }
+    }
+
+    private func beginReconnect(_ manager: CBCentralManager, uuid: UUID) {
+        switch manager.state {
+        case .poweredOn:
+            if let known = manager.retrievePeripherals(withIdentifiers: [uuid]).first {
+                pendingReconnectID = nil
+                connect(peripheral: known, via: manager, name: known.name ?? lastDeviceName ?? "Q2")
+            } else {
+                pendingReconnectID = nil
+                scanning = true
+                manager.scanForPeripherals(withServices: [Self.service])
+                setTimeout("Couldn't find \(lastDeviceName ?? "your Q2"). Check that SyncLink is set to Bluetooth.")
+            }
+        case .poweredOff: fail("Turn on Bluetooth to connect to your Q2.")
+        case .unauthorized: fail("Allow Bluetooth for Q2 Studio in iPhone Settings.")
+        case .unsupported: fail("Bluetooth isn't available on this device.")
+        default: break
+        }
+    }
+
+    private func setTimeout(_ message: String) {
+        discoveryTimeout?.cancel()
+        discoveryTimeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(12))
+            guard !Task.isCancelled, let self, !self.connected else { return }
+            if self.scanning && !self.devices.isEmpty {
+                self.manager?.stopScan()
+                self.scanning = false
+                self.status = "Choose your Q2."
+            } else {
+                self.fail(message)
+            }
+        }
+    }
+
+    private func fail(_ message: String) {
+        disconnect()
+        status = message
+    }
+
+    @discardableResult
+    private func send(_ command: UInt8, kind: UInt8 = 3, payload: [UInt8] = []) -> UInt32 {
+        sequence = (sequence + 1) & 0x00ff_ffff
+        let stamp = sequence | 0x4000_0000
+        let frame = SyncLinkMessage.frame(sequence: sequence, command: command, kind: kind, payload: payload)
+        guard let peripheral else { return stamp }
+        let length = min(180, peripheral.maximumWriteValueLength(for: .withoutResponse))
+        guard length > 0 else { return stamp }
+        for start in stride(from: 0, to: frame.count, by: length) {
+            outgoing.append(Data(frame[start..<min(start + length, frame.count)]))
+        }
+        flush()
+        return stamp
+    }
+
+    private func flush() {
+        guard let peripheral, let writer else { return }
+        while peripheral.canSendWriteWithoutResponse, !outgoing.isEmpty {
+            peripheral.writeValue(outgoing.removeFirst(), for: writer, type: .withoutResponse)
+        }
+    }
+
+    private func receive(_ data: Data) {
+        let before = (connected, isPlaying, trackPath, trackTitle, trackArtist)
+        let beforeElapsed = elapsedSeconds
+        let beforeDuration = durationSeconds
+        defer {
+            let timingJumped = durationSeconds != beforeDuration || abs(elapsedSeconds - beforeElapsed) >= 3
+            if before != (connected, isPlaying, trackPath, trackTitle, trackArtist) || timingJumped {
+                onPlaybackChange?()
+            }
+        }
+        incoming.append(contentsOf: data)
+        while incoming.count >= 12 {
+            let count = SyncLinkMessage.word(incoming, at: 8)
+            guard count <= 64 * 1_024 else {
+                fail("The Q2 sent an unsupported SyncLink message.")
+                return
+            }
+            let end = 12 + Int(count)
+            guard incoming.count >= end else { return }
+            let (command, kind) = (incoming[4], incoming[5])
+            let stamp = SyncLinkMessage.word(incoming, at: 0)
+            let payload = Array(incoming[12..<end])
+            incoming.removeFirst(end)
+            if command == 0x02, kind == 1, !connected {
+                discoveryTimeout?.cancel()
+                connected = true
+                status = "Connected via Bluetooth"
+                send(0x0b)
+                statusStamp = send(0x23)
+            } else if (command == 0x81 && kind == 6) || (command == 0x22 && kind == 2) {
+                finishSearch(stamp: stamp, command: command, payload: payload)
+            } else if command == 0x0c || command == 0x0d {
+                if let song = SyncLinkMessage.bytes(1, in: payload), let path = SyncLinkMessage.text(3, in: song) {
+                    if trackPath != path {
+                        elapsedSeconds = 0
+                        durationSeconds = 0
+                    }
+                    trackPath = path
+                    trackTitle = SyncLinkMessage.text(4, in: song)
+                    trackArtist = SyncLinkMessage.text(5, in: song)
+                    if trackSearch == nil, playRequest == path {
+                        playTimeout?.cancel()
+                        playRequest = nil
+                        isPlaying = true
+                    }
+                }
+            } else if command == 0x0e, kind == 3 {
+                let elapsed = Int(clamping: SyncLinkMessage.integer(1, in: payload) ?? 0)
+                if elapsedSeconds != elapsed { elapsedSeconds = elapsed }
+                if let length = SyncLinkMessage.integer(2, in: payload) {
+                    let duration = Int(clamping: length)
+                    if durationSeconds != duration { durationSeconds = duration }
+                }
+            } else if kind == 3 && (command == 0x25 || (command == 0x24 && stamp == statusStamp)) {
+                if command == 0x24 { statusStamp = nil }
+                // SyncLink omits field 1 for the default (playing) state.
+                isPlaying = (SyncLinkMessage.integer(1, in: payload) ?? 0) == 0
+            } else if command == 0x19 {
+                send(0x0b)
+            }
+        }
+    }
+}
+
+extension SyncLinkRemote: @preconcurrency CBCentralManagerDelegate, @preconcurrency CBPeripheralDelegate {
+    func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        if let uuid = pendingReconnectID {
+            beginReconnect(central, uuid: uuid)
+        } else if scanning {
+            beginScan(central)
+        } else if central.state != .poweredOn, peripheral != nil {
+            fail("Bluetooth disconnected.")
+        }
+    }
+
+    func centralManager(_ central: CBCentralManager, willRestoreState dict: [String: Any]) {
+        guard let peripherals = dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral],
+              let restored = peripherals.first else { return }
+        peripheral = restored
+        restored.delegate = self
+        if restored.state == .connected {
+            restored.discoverServices([Self.service])
+        } else if restored.state == .connecting {
+            status = "Connecting to \(restored.name ?? lastDeviceName ?? "Q2")…"
+        }
+    }
+
+    func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
+                        advertisementData: [String: Any], rssi RSSI: NSNumber) {
+        guard scanning, discovered[peripheral.identifier] == nil else { return }
+        let name = advertisementData[CBAdvertisementDataLocalNameKey] as? String ?? peripheral.name ?? ""
+        guard name.localizedCaseInsensitiveContains("Q2") else { return }
+        discovered[peripheral.identifier] = peripheral
+        devices.append(Device(id: peripheral.identifier, name: name))
+        if let saved = savedDeviceUUID, peripheral.identifier == saved, self.peripheral == nil {
+            central.stopScan()
+            scanning = false
+            rememberDevice(id: peripheral.identifier, name: name)
+            connect(peripheral: peripheral, via: central, name: name)
+        } else {
+            status = "Choose your Q2."
+        }
+    }
+
+    func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        guard self.peripheral === peripheral else { return }
+        peripheral.discoverServices([Self.service])
+    }
+
+    func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        guard self.peripheral === peripheral else { return }
+        fail(error?.localizedDescription ?? "Couldn't connect to the Q2.")
+    }
+
+    func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        guard self.peripheral === peripheral else { return }
+        fail("The Q2 disconnected.")
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        guard self.peripheral === peripheral else { return }
+        guard error == nil, let service = peripheral.services?.first(where: { $0.uuid == Self.service }) else {
+            fail("The Q2's SyncLink service is unavailable.")
+            return
+        }
+        peripheral.discoverCharacteristics([Self.notify, Self.write], for: service)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        guard self.peripheral === peripheral else { return }
+        guard error == nil, let notify = service.characteristics?.first(where: { $0.uuid == Self.notify }),
+              let writer = service.characteristics?.first(where: { $0.uuid == Self.write && $0.properties.contains(.writeWithoutResponse) }) else {
+            fail("The Q2's SyncLink characteristics are unavailable.")
+            return
+        }
+        self.writer = writer
+        peripheral.setNotifyValue(true, for: notify)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+        guard self.peripheral === peripheral else { return }
+        guard error == nil, characteristic.isNotifying else {
+            fail("Couldn't subscribe to SyncLink playback updates.")
+            return
+        }
+        send(0x01, kind: 1)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        guard self.peripheral === peripheral, error == nil, let data = characteristic.value else { return }
+        receive(data)
+    }
+
+    func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) {
+        guard self.peripheral === peripheral else { return }
+        flush()
+    }
+}
+
+private enum SyncLinkMessage {
+    static func frame(sequence: UInt32, command: UInt8, kind: UInt8, payload: [UInt8]) -> [UInt8] {
+        let stamp = withUnsafeBytes(of: (sequence | 0x4000_0000).littleEndian) { Array($0) }
+        let length = withUnsafeBytes(of: UInt32(payload.count).littleEndian) { Array($0) }
+        return stamp + [command, kind, 0, 0] + length + payload
+    }
+
+    static func word(_ data: [UInt8], at offset: Int) -> UInt32 {
+        data.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self)) }
+    }
+
+    static func number(_ field: UInt8, _ value: UInt64) -> [UInt8] {
+        [field << 3] + varint(value)
+    }
+
+    static func string(_ field: UInt8, _ text: String) -> [UInt8] {
+        blob(field, Array(text.utf8))
+    }
+
+    static func blob(_ field: UInt8, _ bytes: [UInt8]) -> [UInt8] {
+        return [field << 3 | 2] + varint(UInt64(bytes.count)) + bytes
+    }
+
+    private static func varint(_ value: UInt64) -> [UInt8] {
+        var value = value
+        var bytes: [UInt8] = []
+        while value >= 128 {
+            bytes.append(UInt8(value & 127) | 128)
+            value >>= 7
+        }
+        bytes.append(UInt8(value))
+        return bytes
+    }
+
+    private enum Field {
+        case integer(UInt64)
+        case bytes([UInt8])
+    }
+
+    private static func fields(_ number: UInt64, in data: [UInt8], firstOnly: Bool = true) -> [Field] {
+        var offset = 0
+        var matches: [Field] = []
+        func readVarint() -> UInt64? {
+            var value: UInt64 = 0
+            for shift in stride(from: 0, through: 63, by: 7) {
+                guard offset < data.count else { return nil }
+                let byte = data[offset]
+                offset += 1
+                guard shift < 63 || byte <= 1 else { return nil }
+                value |= UInt64(byte & 127) << shift
+                if byte < 128 { return value }
+            }
+            return nil
+        }
+        while let key = readVarint() {
+            switch key & 7 {
+            case 0:
+                guard let value = readVarint() else { return matches }
+                if key >> 3 == number { matches.append(.integer(value)) }
+            case 2:
+                guard let count = readVarint(), count <= UInt64(data.count - offset) else { return matches }
+                let end = offset + Int(count)
+                if key >> 3 == number { matches.append(.bytes(Array(data[offset..<end]))) }
+                offset = end
+            case 1, 5:
+                offset += key & 7 == 1 ? 8 : 4
+            default: return matches
+            }
+            if firstOnly && !matches.isEmpty { return matches }
+        }
+        return matches
+    }
+
+    static func bytes(_ number: UInt64, in data: [UInt8]) -> [UInt8]? {
+        if case .bytes(let bytes) = fields(number, in: data).first { return bytes }
+        return nil
+    }
+
+    static func text(_ number: UInt64, in data: [UInt8]) -> String? {
+        bytes(number, in: data).flatMap { String(bytes: $0, encoding: .utf8) }
+    }
+
+    static func integer(_ number: UInt64, in data: [UInt8]) -> UInt64? {
+        if case .integer(let value) = fields(number, in: data).first { return value }
+        return nil
+    }
+
+    static func repeatedBytes(_ number: UInt64, in data: [UInt8]) -> [[UInt8]] {
+        fields(number, in: data, firstOnly: false).compactMap {
+            if case .bytes(let bytes) = $0 { return bytes }
+            return nil
+        }
+    }
+}

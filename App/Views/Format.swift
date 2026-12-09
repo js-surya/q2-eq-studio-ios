@@ -58,6 +58,22 @@ enum BandColor {
     static let faint = Color("Faint")
     static func of(_ band: Band) -> Color { !band.on ? faint : band.channel == .right ? right : accent }
     static func picked(_ band: Band) -> Color { !band.on ? faint : band.channel == .right ? right : fill }
+
+    /// Parses a `#rrggbb` accent from Q2 Pod's state, returning nil for empty or neutral grey values.
+    static func q2Accent(from hex: String?) -> Color? {
+        guard let hex else { return nil }
+        let clean = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard clean.count == 7, clean.hasPrefix("#"), let rgb = UInt32(clean.dropFirst(), radix: 16) else { return nil }
+        let r = Double((rgb >> 16) & 0xFF)
+        let g = Double((rgb >> 8) & 0xFF)
+        let b = Double(rgb & 0xFF)
+        guard max(r, g, b) - min(r, g, b) > 14 else { return nil }
+        return Color(red: r / 255, green: g / 255, blue: b / 255)
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var deckAccent: Color = BandColor.accent
 }
 
 /// The app's haptics, as Apple's patterns name them.

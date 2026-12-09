@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// EQ Studio for iPhone, iPhone Duo and iPad: one SwiftUI app. Its tabs are a bar: at the bottom on an iPhone,
+// Q2 Studio for iPhone, iPhone Duo and iPad: one SwiftUI app. Its tabs are a bar: at the bottom on an iPhone,
 // at the top on an iPad, as the system lays them out on an iPhone Duo.
 import EQCore
 import SwiftUI
@@ -33,19 +33,116 @@ struct RootView: View {
         #endif
         return .eq
     }()
-    @State private var workspace = StudioWorkspace.eq
-    @State private var deck = DeckSession()
-    @State private var visitedWorkspaces: Set<StudioWorkspace> = []
+    @State private var workspace = StudioWorkspace.startup
+    private let deck = DeckSession.shared
+    @State private var visitedDeck = false
     @State private var showSignIn = false
     @State private var lastLarge: Bool?
 
     enum Tab: Hashable { case eq, response, card, search }
     @AppStorage("eq-studio-theme") private var theme = "system"
+    @AppStorage("deck.follow-q2-accent") private var followQ2Accent = false
+    @AppStorage(DeckLiveActivity.preferenceKey) private var showsDeckActivity = true
+
+    private var activeDeckAccent: Color {
+        followQ2Accent ? (deck.q2AccentColor ?? BandColor.accent) : BandColor.accent
+    }
+
+    private var needsEQConnection: Bool { studio.link == nil && !studio.trying }
+
+    private struct DeckEQCheck: Equatable {
+        let link: Q2Link?
+        let active: Bool
+        let workspace: StudioWorkspace
+    }
+
+    private struct LiveActivityTrigger: Equatable {
+        let showsDeckActivity: Bool
+        let isBluetooth: Bool
+        let hasLink: Bool
+        let disconnected: Bool
+        let online: Bool
+        let hasDeckState: Bool
+        let playing: Bool
+        let posMs: Int?
+        let lenMs: Int?
+        let trackID: String?
+        let title: String?
+        let artist: String?
+        let heart: Bool?
+        let hasArtwork: Bool
+        let accentHex: String?
+        let phase: ScenePhase
+    }
+
+    private var liveActivityTrigger: LiveActivityTrigger {
+        LiveActivityTrigger(
+            showsDeckActivity: showsDeckActivity,
+            isBluetooth: showsDeckActivity && deck.syncLink.connected,
+            hasLink: deck.link != nil,
+            disconnected: DeckLinkStore.isDisconnected,
+            online: deck.online,
+            hasDeckState: deck.hasDeckState,
+            playing: deck.playback?.status == "playing",
+            posMs: deck.playback?.posMs,
+            lenMs: deck.playback?.lenMs,
+            trackID: deck.track?.id,
+            title: deck.track?.title,
+            artist: deck.track?.artist,
+            heart: deck.heart,
+            hasArtwork: deck.activityArtwork != nil,
+            accentHex: followQ2Accent ? deck.q2AccentHex : nil,
+            phase: phase
+        )
+    }
+
+    private func syncDeckLiveActivity() {
+        let isBluetooth = showsDeckActivity && deck.syncLink.connected
+        if isBluetooth {
+            DeckLiveActivity.shared.bluetoothChanged()
+            return
+        }
+        let userDisconnected = !showsDeckActivity || DeckLinkStore.isDisconnected || deck.link == nil
+        let snapshot: DeckLiveActivity.Snapshot
+        if userDisconnected {
+            snapshot = .disconnected
+        } else if deck.online {
+            let playing = deck.playback?.status == "playing"
+            let elapsed = max(0, deck.position() / 1000)
+            let duration = max(0, (deck.playback?.lenMs ?? 0) / 1000)
+            let (startDate, endDate) = DeckLiveActivity.shared.timerRange(
+                isPlaying: playing, elapsedSeconds: elapsed, durationSeconds: duration
+            )
+            snapshot = .connected(.init(
+                isPlaying: playing, title: deck.track?.title, artist: deck.track?.artist,
+                artwork: deck.activityArtwork, trackID: deck.track?.id, isFavourite: deck.heart,
+                startDate: startDate, endDate: endDate, elapsedSeconds: elapsed, durationSeconds: duration,
+                accentHex: followQ2Accent ? deck.q2AccentHex : nil
+            ))
+        } else if phase != .active && deck.link != nil && !DeckLinkStore.isDisconnected {
+            // Keep the Live Activity alive if iOS drops background SSE updates while paired.
+            snapshot = .waiting
+        } else {
+            snapshot = deck.link != nil && !deck.hasDeckState ? .waiting : .disconnected
+        }
+        DeckLiveActivity.shared.enqueueSync(snapshot, foreground: phase == .active, immediate: userDisconnected)
+    }
 
     var body: some View {
         Group {
-            if studio.link == nil && !studio.trying {
-                ConnectView()
+            if workspace == .eq && needsEQConnection {
+                NavigationStack {
+                    Group {
+                        if studio.checkingDeckEQ {
+                            ProgressView("Checking Deck for EQ Studio…")
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            ConnectView(connectThroughDeck: { workspace = .deck })
+                        }
+                    }
+                    .toolbar { WorkspaceToolbar(workspace: $workspace) }
+                    .settingsButton()
+                }
             } else {
                 // An iPad's tabs are a bar at the top, every way up, with no sidebar; an iPhone's (and an
                 // iPhone Duo's) are the system's own layout. Fixed per device, so they're never rebuilt.
@@ -54,22 +151,17 @@ struct RootView: View {
                         .opacity(workspace == .eq ? 1 : 0)
                         .allowsHitTesting(workspace == .eq)
                         .accessibilityHidden(workspace != .eq)
-                    ForEach([StudioWorkspace.deck, .mixtape]) { destination in
-                        if workspace == destination || visitedWorkspaces.contains(destination) {
-                            DeckWorkspace(workspace: destination, selection: $workspace, deck: deck)
-                                .opacity(workspace == destination ? 1 : 0)
-                                .allowsHitTesting(workspace == destination)
-                                .accessibilityHidden(workspace != destination)
-                        }
+                    if workspace == .deck || visitedDeck {
+                        DeckWorkspace(selection: $workspace, deck: deck)
+                            .opacity(workspace == .deck ? 1 : 0)
+                            .allowsHitTesting(workspace == .deck)
+                            .accessibilityHidden(workspace != .deck)
                     }
                 }
-                .onChange(of: workspace) { _, selected in visitedWorkspaces.insert(selected) }
-                .task(id: phase == .active && workspace != .eq ? deck.link : nil) {
-                    guard phase == .active, workspace != .eq, let link = deck.link else { return }
-                    await deck.follow(link)
+                .onChange(of: workspace, initial: true) { _, selected in
+                    if selected == .deck { visitedDeck = true }
                 }
-                .task(id: deck.mediaID) { await deck.loadMedia() }
-                .task { await studio.readState(first: true) }
+                .task(id: studio.client) { await studio.readState(first: true) }
                 .task { if let note = await studio.response.restore() { studio.say(note) } }
                 .onChange(of: studio.searchAsked) { if studio.searchAsked != nil && tab != .response { tab = .search } }
                 .onChange(of: studio.cardAsked) { if studio.cardAsked != nil { tab = .card } }
@@ -110,6 +202,26 @@ struct RootView: View {
                 }
             }
         }
+        .environment(deck)
+        .environment(\.deckAccent, activeDeckAccent)
+        .task(id: deck.mediaID) { await deck.loadMedia() }
+        .task(id: deck.wifiLink) {
+            guard let link = deck.wifiLink else { return }
+            await deck.follow(link)
+        }
+        .onChange(of: liveActivityTrigger, initial: true) { _, _ in
+            syncDeckLiveActivity()
+        }
+        .onOpenURL { url in
+            if url.scheme == "q2studio", url.host() == "deck" { workspace = .deck }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("deck.openWorkspace"))) { _ in
+            workspace = .deck
+        }
+        .task(id: DeckEQCheck(link: deck.wifiLink, active: phase == .active, workspace: workspace)) {
+            guard phase == .active else { return }
+            await studio.checkDeckEQ(deck.wifiLink)
+        }
         // The window's size, read from its scene: a view's shrinks as the keyboard comes up (an upright 11-inch
         // iPad's went from 820 x 1123 to 820 x 811 for a search). A view's change is only the cue to look again.
         .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in windowChanged() }
@@ -121,7 +233,7 @@ struct RootView: View {
             Text(studio.notice?.text ?? "")
         }
         .preferredColorScheme(theme == "light" ? .light : theme == "dark" ? .dark : nil)
-        .tint(studio.accent)
+        .tint(workspace == .deck ? activeDeckAccent : studio.accent)
         .sensoryFeedback(trigger: studio.haptic) { _, event in event?.kind.feedback }
     }
 
@@ -158,25 +270,25 @@ struct RootView: View {
         LiveStatus(signIn: { showSignIn = true })
     }
 
-    private var workspaceTitle: some ToolbarContent {
-        ToolbarItem(placement: .principal) { WorkspaceSwitcher(workspace: $workspace) }
+    private var workspaceToolbar: some ToolbarContent {
+        WorkspaceToolbar(workspace: $workspace)
     }
 
     /// The four tabs; how they're shown is the body's to say.
     private var tabs: some View {
         TabView(selection: $tab) {
             SwiftUI.Tab("EQ", systemImage: "slider.vertical.3", value: Tab.eq) {
-                NavigationStack { EQView().toolbar { workspaceTitle } }
+                NavigationStack { EQView().toolbar { workspaceToolbar } }
             }
             SwiftUI.Tab("Response", systemImage: "waveform.path.ecg", value: Tab.response) {
-                NavigationStack { ResponseView(goToEQ: { tab = .eq }).toolbar { workspaceTitle } }
+                NavigationStack { ResponseView(goToEQ: { tab = .eq }).toolbar { workspaceToolbar } }
             }
             SwiftUI.Tab("Card", systemImage: "sdcard", value: Tab.card) {
-                NavigationStack { CardView().toolbar { workspaceTitle } }
+                NavigationStack { CardView().toolbar { workspaceToolbar } }
             }
             // Presets in the bar's own slot at the right, which stays there as the bar collapses.
             SwiftUI.Tab("Presets", systemImage: "headphones", value: Tab.search, role: .search) {
-                NavigationStack { SearchView(goToEQ: { tab = .eq }).toolbar { workspaceTitle } }
+                NavigationStack { SearchView(goToEQ: { tab = .eq }).toolbar { workspaceToolbar } }
             }
 
         }
@@ -257,7 +369,14 @@ struct LiveStatus: View {
                 Text(live.sending ? "Sending to the Q2…" : live.mode == "peq" ? "Playing on the Q2" : "EQ off on the Q2")
                     .font(.footnote.weight(.medium))
                 Spacer()
-                if let link = studio.link { Text(link.address).font(.caption).foregroundStyle(.secondary).monospacedDigit() }
+                if let link = studio.link {
+                    Text(link.address)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
             }
         }
         .padding(.horizontal, 16)
@@ -335,10 +454,42 @@ final class Orientations: NSObject, UIApplicationDelegate {
     /// iPhone is 440 wide.
     static func large(_ size: CGSize) -> Bool { min(size.width, size.height) >= 600 }
 
+    @MainActor static var usesAdaptiveDeckLayout: Bool {
+        if UIDevice.current.userInterfaceIdiom == .pad { return true }
+        guard let scene = windowScene else { return false }
+        if large(scene.screen.bounds.size) { return true }
+        if #available(iOS 27.1, *) { return scene.traitCollection.verticalBarEdge != .unspecified }
+        return false
+    }
+
+    /// Where a fold crosses this view, when it does (iPhone Duo's inner display, iOS 27.1): a division well
+    /// inside it, never one at an edge.
+    static func interiorFold(_ g: GeometryProxy) -> CGRect? {
+        if #available(iOS 27.1, *) {
+            let size = g.size
+            return g.reservedRegions(kind: .division, options: .includeInactive).map(\.frame).first { f in
+                f.height > f.width ? f.minX > 140 && f.maxX < size.width - 140 : f.minY > 200 && f.maxY < size.height - 200
+            }
+        }
+        return nil
+    }
+
+    /// An active fold crossing this view (e.g. a half-open iPhone Duo), or nil when flat.
+    static func activeInteriorFold(_ g: GeometryProxy) -> CGRect? {
+        if #available(iOS 27.1, *), let fold = interiorFold(g) {
+            let active = g.reservedRegions(kind: .division).contains { $0.frame == fold }
+            if active { return fold }
+        }
+        return nil
+    }
+
     /// The foreground window scene's size, which the keyboard never changes.
     @MainActor static func windowSize() -> CGSize? {
+        windowScene?.effectiveGeometry.coordinateSpace.bounds.size
+    }
+
+    @MainActor private static var windowScene: UIWindowScene? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
-        return scene?.effectiveGeometry.coordinateSpace.bounds.size
+        return scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
     }
 }

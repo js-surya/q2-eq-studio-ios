@@ -3,129 +3,254 @@ import SwiftUI
 import VisionKit
 
 struct DeckWorkspace: View {
-    let workspace: StudioWorkspace
     @Binding var selection: StudioWorkspace
     let deck: DeckSession
+    @Environment(\.deckAccent) private var deckAccent
     @State private var pairing = false
-    @State private var player = false
-
-    @State private var library = false
+    @State private var phoneLibrary = false
     @State private var pairingAfterLibrary = false
+    @State private var navigation = DeckLibraryNavigation()
+    @State private var libraryPlayer: LibraryPlayer?
+    @State private var openedNowPlaying = false
+
+    private enum LibraryPlayer: Hashable, Identifiable {
+        case wifi, bluetooth
+        var id: Self { self }
+    }
 
     var body: some View {
         Group {
-            if workspace == .deck && deck.link != nil {
-                DeckNowPlaying(deck: deck, workspace: $selection, openLibrary: { library = true })
+            if phoneLibrary || (!deck.syncLink.connected && (deck.online || (openedNowPlaying && deck.link != nil))) {
+                DeckNowPlaying(deck: deck, workspace: $selection, libraryNavigation: navigation,
+                               openPairing: { pairing = true }, openPhoneLibrary: { phoneLibrary = true })
             } else {
-                NavigationStack {
-                    Group {
-                        if deck.link == nil {
-                            ContentUnavailableView {
-                                Label(workspace.title, systemImage: workspace.icon)
-                            } description: {
-                                Text("Open Deck on the Q2 under Library → Apps to connect this iPhone or iPad.")
-                            } actions: {
-                                Button("Connect to Deck") { pairing = true }
-                                    .buttonStyle(.glassProminent)
-                            }
-                        } else {
-                            MixesView(deck: deck)
-                        }
-                    }
-                    .navigationTitle(workspace.title)
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .principal) { WorkspaceSwitcher(workspace: $selection) }
-                        if deck.link != nil {
-                            ToolbarItem(placement: .primaryAction) { connectionMenu }
-                        }
-                    }
-                }
+                libraryScreen(presented: false)
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if workspace == .mixtape, let track = deck.track {
-                miniPlayer(track)
-            }
+        .onChange(of: deck.online, initial: true) {
+            if deck.online { openedNowPlaying = true }
+        }
+        .onChange(of: deck.link) { openedNowPlaying = deck.online }
+        .onChange(of: deck.savedLink?.key) {
+            navigation.path = []
+            navigation.search = ""
+            navigation.albumAnchor = nil
+            navigation.pageSearch = [:]
+            navigation.catalog = nil
+            navigation.catalogKey = nil
+            navigation.recentSongIDs = []
+            navigation.showsRecentSongs = false
         }
         .sheet(isPresented: $pairing) { DeckPairing(deck: deck) }
-        .fullScreenCover(isPresented: $player) { DeckNowPlaying(deck: deck) }
-        .sheet(isPresented: $library, onDismiss: {
+        .sheet(isPresented: $phoneLibrary, onDismiss: {
             if pairingAfterLibrary {
                 pairingAfterLibrary = false
                 pairing = true
             }
         }) {
-            NavigationStack {
-                DeckLibraryView(deck: deck, showPlayer: { library = false })
-                    .navigationTitle("Library")
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) { Button("Done") { library = false } }
-                        ToolbarItem(placement: .primaryAction) { connectionMenu }
-                    }
-            }
+            libraryScreen(presented: true)
         }
-        .alert("Deck", isPresented: Binding(get: {
-            selection == workspace && workspace == .mixtape && !player && deck.commandIssue != nil
-        }, set: { if !$0 { deck.commandIssue = nil } })) {
-            Button("OK") { deck.commandIssue = nil }
-        } message: { Text(deck.commandIssue ?? "") }
+        .tint(.primary)
     }
 
-    private func miniPlayer(_ track: DeckTrack) -> some View {
-        GlassEffectContainer(spacing: 10) {
-            HStack(spacing: 10) {
-                Button { player = true } label: {
+    private func libraryScreen(presented: Bool) -> some View {
+        @Bindable var navigation = navigation
+        return NavigationStack(path: $navigation.path) {
+            DeckLibraryView(deck: deck, navigation: navigation,
+                            phoneLayout: presented || !Orientations.usesAdaptiveDeckLayout)
+                .navigationTitle("Library")
+                .toolbar {
+                    if presented {
+                        ToolbarItem(placement: .cancellationAction) { Button("Done") { phoneLibrary = false } }
+                    } else {
+                        WorkspaceToolbar(workspace: $selection)
+                    }
+                    if deck.link != nil {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            DeckConnectionMenu(deck: deck, connect: { openPairing(fromLibrarySheet: presented) },
+                                               onForget: { phoneLibrary = false })
+                        }
+                    }
+                }
+                .settingsButton()
+                .environment(\.deckNavigation, navigation)
+        }
+        .safeAreaBar(edge: .bottom, spacing: 0) {
+            if !deck.online || deck.track != nil {
+                libraryBar(fromLibrarySheet: presented)
+                    .frame(minHeight: 48)
+                    .glassEffect(.regular.tint(Color(uiColor: .systemBackground).opacity(0.35)), in: .capsule)
+                    .frame(maxWidth: 420)
+                    .padding(.horizontal, 21)
+                    .padding(.top, 6)
+                    .padding(.bottom, 2)
+            }
+        }
+        .fullScreenCover(item: $libraryPlayer) { player in
+            if player == .bluetooth {
+                DeckBluetoothNowPlaying(deck: deck, library: navigation.catalog) { route in
+                    navigation.path.append(route)
+                }
+            } else {
+                DeckNowPlaying(deck: deck, libraryNavigation: navigation)
+            }
+        }
+        .alert("Deck", isPresented: Binding(get: { deck.commandIssue != nil || deck.syncLink.playError != nil }, set: {
+            if !$0 {
+                deck.commandIssue = nil
+                deck.syncLink.clearPlayError()
+            }
+        })) {
+            Button("OK") {
+                deck.commandIssue = nil
+                deck.syncLink.clearPlayError()
+            }
+        } message: { Text(deck.commandIssue ?? deck.syncLink.playError ?? "") }
+    }
+
+    @ViewBuilder private func libraryBar(fromLibrarySheet: Bool) -> some View {
+        if deck.syncLink.connected {
+            HStack(spacing: 8) {
+                Button {
+                    libraryPlayer = .bluetooth
+                } label: {
                     HStack(spacing: 8) {
-                        DeckCover(image: deck.cover).frame(width: 32, height: 32)
+                        Image(systemName: "antenna.radiowaves.left.and.right")
+                            .foregroundStyle(deckAccent)
+                            .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(track.title).font(.footnote.weight(.semibold)).lineLimit(1)
-                            Text(track.artist).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                            Text(deck.syncLink.trackTitle ?? "Q2 connected")
+                                .font(.footnote.weight(.semibold))
+                                .lineLimit(1)
+                            Text(deck.syncLink.playRequest == nil ? "Bluetooth" : "Finding track on Q2…")
+                                .font(.caption2).foregroundStyle(.secondary)
                         }
                         Spacer(minLength: 0)
                     }
-                    .padding(6)
-                    .frame(minHeight: 44)
+                    .frame(minHeight: 48)
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .capsule)
-                Button(deck.playback?.status == "playing" ? "Pause" : "Play",
-                       systemImage: deck.playback?.status == "playing" ? "pause.fill" : "play.fill") {
-                    Task { await deck.send(DeckCommand(op: "toggle")) }
+                .accessibilityLabel("Open Now Playing")
+                .accessibilityValue(deck.syncLink.trackTitle ?? "Q2 connected over Bluetooth")
+                Button("Previous Track", systemImage: "backward.fill") {
+                    deck.syncLink.skip(forward: false)
                 }
                 .labelStyle(.iconOnly)
-                .frame(width: 44, height: 44)
-                .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .circle)
-                .disabled(!deck.online)
+                .frame(minWidth: 44, minHeight: 44)
+                Button(deck.syncLink.isPlaying ? "Pause" : "Play",
+                       systemImage: deck.syncLink.isPlaying ? "pause.fill" : "play.fill") {
+                    deck.syncLink.togglePlayback()
+                }
+                .labelStyle(.iconOnly)
+                .frame(minWidth: 44, minHeight: 44)
+                Button("Next Track", systemImage: "forward.fill") { deck.syncLink.skip(forward: true) }
+                    .labelStyle(.iconOnly)
+                    .frame(minWidth: 44, minHeight: 44)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 6)
+            .padding(.leading, 14)
+            .padding(.trailing, 4)
+            .buttonStyle(.plain)
+        } else if !deck.online {
+            Button {
+                openPairing(fromLibrarySheet: fromLibrarySheet)
+            } label: {
+                HStack(spacing: 10) {
+                    Label {
+                        Text("Connect Q2")
+                    } icon: {
+                        Image(systemName: "link").foregroundStyle(deckAccent)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .accessibilityHidden(true)
+                }
+                .font(.footnote.weight(.semibold))
+                .padding(.horizontal, 16)
+                .frame(minHeight: 48)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        } else if let track = deck.track {
+            DeckMiniPlayer(deck: deck, track: track) { libraryPlayer = .wifi }
         }
     }
 
-    private var connectionMenu: some View {
+    private func openPairing(fromLibrarySheet: Bool) {
+        if fromLibrarySheet {
+            pairingAfterLibrary = true
+            phoneLibrary = false
+        } else {
+            pairing = true
+        }
+    }
+}
+
+struct DeckConnectionMenu: View {
+    let deck: DeckSession
+    let connect: () -> Void
+    var onForget: (() -> Void)? = nil
+
+    var body: some View {
         Menu("Deck Connection", systemImage: "ellipsis.circle") {
-            Button("Connect Again", systemImage: "link") {
-                if library {
-                    library = false
-                    pairingAfterLibrary = true
-                } else {
-                    pairing = true
-                }
-            }
+            Button("Connect Again", systemImage: "link", action: connect)
             Button("Forget Deck", systemImage: "link.badge.minus") {
                 deck.forget()
-                library = false
+                onForget?()
             }
         }
+    }
+}
+
+struct DeckMiniPlayer: View {
+    let deck: DeckSession
+    let track: DeckTrack
+    let open: () -> Void
+    var body: some View {
+        let playing = deck.playback?.status == "playing"
+        return HStack(spacing: 0) {
+            Button(action: open) {
+                HStack(spacing: 9) {
+                    DeckCover(image: deck.cover, radius: 7).frame(width: 34, height: 34)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(track.title).font(.footnote.weight(.semibold)).lineLimit(1)
+                        Text(track.artist).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.leading, 10)
+                .frame(minHeight: 48)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Open Now Playing")
+            .accessibilityValue([track.title, track.artist].filter { !$0.isEmpty }.joined(separator: ", "))
+            control(playing ? "Pause" : "Play", icon: playing ? "pause.fill" : "play.fill", operation: "toggle")
+            control("Next Track", icon: "forward.fill", operation: "next")
+                .padding(.trailing, 6)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func control(_ title: String, icon: String, operation: String) -> some View {
+        Button {
+            Task { await deck.send(DeckCommand(op: operation)) }
+        } label: {
+            Label(title, systemImage: icon)
+                .labelStyle(.iconOnly)
+                .font(.subheadline.weight(.semibold))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .disabled(!deck.online)
     }
 }
 
 private struct DeckPairing: View {
     let deck: DeckSession
     @Environment(\.dismiss) private var dismiss
-    @State private var address = ""
+    @Environment(\.deckAccent) private var deckAccent
+    private let savedLink: Q2Link?
+    @State private var address: String
     @State private var pin = ""
     @State private var error: String?
     @State private var scanning = false
@@ -133,31 +258,79 @@ private struct DeckPairing: View {
     @State private var scanError: String?
     @State private var connection: Task<Void, Never>?
 
+    init(deck: DeckSession) {
+        self.deck = deck
+        savedLink = deck.link == nil ? deck.savedLink : nil
+        _address = State(initialValue: (deck.link ?? savedLink)?.base.absoluteString ?? "")
+    }
+
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    TextField("Address or QR link", text: $address)
-                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    SecureField("PIN", text: $pin).keyboardType(.numberPad)
-                } footer: {
-                    Text("Use the address and PIN shown in Deck on your Q2.")
-                }
-                if DataScannerViewController.isSupported {
-                    Button("Scan Deck's Code", systemImage: "qrcode.viewfinder") {
-                        scanError = nil
-                        scanning = true
+                Group {
+                    if let savedLink {
+                        Section {
+                            Button("Reconnect to Saved Q2", systemImage: "link") { connect(using: savedLink) }
+                                .disabled(connection != nil)
+                        }
                     }
-                    .disabled(connection != nil)
+                    Section {
+                        TextField("Address or QR link", text: $address)
+                            .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        SecureField("PIN", text: $pin).keyboardType(.numberPad)
+                    } footer: {
+                        Text("Use the address and PIN shown in Deck on your Q2.")
+                    }
+                    if DataScannerViewController.isSupported {
+                        Button("Scan Deck's Code", systemImage: "qrcode.viewfinder") {
+                            scanError = nil
+                            scanning = true
+                        }
+                        .disabled(connection != nil)
+                    }
+                    if let error { Text(error).foregroundStyle(.secondary) }
+                    if connection != nil { ProgressView() }
+                    Section {
+                        if deck.syncLink.connected {
+                            LabeledContent("Status", value: deck.syncLink.status)
+                            Button("Disconnect Bluetooth", systemImage: "link.badge.minus") {
+                                deck.syncLink.disconnect()
+                            }
+                        } else {
+                            if deck.syncLink.canReconnectLast {
+                                Button("Reconnect to \(deck.syncLink.lastDeviceName ?? "Saved Q2")",
+                                       systemImage: "arrow.clockwise") {
+                                    deck.syncLink.reconnectLastDevice()
+                                }
+                            }
+                            Button("Find Nearby Q2", systemImage: "antenna.radiowaves.left.and.right") {
+                                deck.syncLink.scan()
+                            }
+                            .disabled(deck.syncLink.scanning)
+                            ForEach(deck.syncLink.devices) { device in
+                                Button(device.name, systemImage: "ipod") { deck.syncLink.connect(to: device) }
+                            }
+                            Text(deck.syncLink.status).font(.footnote).foregroundStyle(.secondary)
+                        }
+                    } header: {
+                        Text("Bluetooth SyncLink")
+                    } footer: {
+                        Text("Away from Wi-Fi, SyncLink plays offline-saved tracks and controls the Q2 over Bluetooth.")
+                    }
                 }
-                if let error { Text(error).foregroundStyle(.secondary) }
-                if connection != nil { ProgressView() }
+                .listRowBackground(Color.rowBackgroundBase)
             }
+            .onChange(of: deck.syncLink.connected) {
+                if deck.syncLink.connected { dismiss() }
+            }
+            .basePalette()
             .navigationTitle("Connect to Deck")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Connect") { connect() }
+                        .buttonStyle(.glassProminent)
+                        .tint(deckAccent)
                         .disabled(connection != nil || (Q2Link(scanned: address) == nil && (pin.count != 6 || DeckClient.address(address) == nil)))
                 }
             }
@@ -200,13 +373,14 @@ private struct DeckPairing: View {
         .onDisappear { connection?.cancel() }
     }
 
-    private func connect() {
+    private func connect(using savedLink: Q2Link? = nil) {
         guard connection == nil else { return }
         connection = Task {
             defer { connection = nil }
             do {
                 let link: Q2Link
-                if let scanned = Q2Link(scanned: address) { link = scanned }
+                if let savedLink { link = savedLink }
+                else if let scanned = Q2Link(scanned: address) { link = scanned }
                 else if let base = DeckClient.address(address) { link = try await DeckClient.signIn(base: base, pin: pin) }
                 else { throw DeckError.invalid }
                 try await deck.connect(link)
@@ -218,84 +392,843 @@ private struct DeckPairing: View {
     }
 }
 
-private struct DeckLibraryView: View {
+enum DeckMixSeedKind: String, CaseIterable, Identifiable, Hashable {
+    case song, album, artist
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .song: "From a Song"
+        case .album: "From an Album"
+        case .artist: "From an Artist"
+        }
+    }
+    var icon: String {
+        switch self {
+        case .song: "music.note"
+        case .album: "record.circle"
+        case .artist: "person"
+        }
+    }
+}
+
+enum DeckLibraryRoute: Hashable {
+    case artists, songs, genres, playlists, mixes
+    case album(String), artist(String), artistSongs(String), genre(String)
+    case folder(title: String, path: String)
+    case playlist(id: String, name: String)
+    case mixSeed(DeckMixSeedKind)
+    case mixDetail(name: String, key: String, track: String?)
+}
+
+@Observable final class DeckLibraryNavigation: Equatable {
+    static func == (lhs: DeckLibraryNavigation, rhs: DeckLibraryNavigation) -> Bool { lhs === rhs }
+    var path: [DeckLibraryRoute] = []
+    var search = ""
+    var albumAnchor: String?
+    var pageSearch: [DeckLibraryRoute: String] = [:]
+    var catalog: DeckLibrary?
+    var catalogKey: String?
+    var recentSongIDs: [String] = []
+    var showsRecentSongs = false
+    @ObservationIgnored var downloadID = UUID()
+}
+
+extension EnvironmentValues {
+    @Entry var embeddedDeckLibrary: DeckLibraryNavigation?
+    @Entry var deckNavigation: DeckLibraryNavigation?
+}
+
+struct DeckLibraryLink<Label: View>: View {
+    @Environment(\.embeddedDeckLibrary) private var navigation
+    let route: DeckLibraryRoute
+    var showsDisclosure = false
+    @ViewBuilder let label: () -> Label
+
+    var body: some View {
+        if let navigation {
+            Button { navigation.path.append(route) } label: {
+                if showsDisclosure {
+                    HStack(spacing: 12) {
+                        label()
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                            .accessibilityHidden(true)
+                    }
+                    .contentShape(Rectangle())
+                } else {
+                    label()
+                }
+            }
+            .buttonStyle(.plain)
+        } else {
+            NavigationLink(value: route, label: label)
+        }
+    }
+}
+
+struct DeckLibrarySettingsButton: ViewModifier {
+    @Environment(\.embeddedDeckLibrary) private var navigation
+
+    func body(content: Content) -> some View {
+        if navigation == nil { content.settingsButton() }
+        else { content }
+    }
+}
+
+struct DeckLibraryView: View {
     let deck: DeckSession
-    let showPlayer: () -> Void
-    @State private var library: DeckLibrary?
+    @Bindable var navigation: DeckLibraryNavigation
+    var embedded = false
+    var phoneLayout = false
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.deckAccent) private var deckAccent
+    @State private var hasMixtape = false
     @State private var error: String?
-    @State private var search = ""
     @State private var retry = 0
+    @State private var coverSync: (saved: Int, total: Int)?
+    @AppStorage("deck.albums.sort") private var albumSort = DeckLibrary.AlbumSort.artist
+    @AppStorage("deck.songs.sort") private var songSort = DeckLibrary.SongSort.title
+
+    private var library: DeckLibrary? {
+        navigation.catalogKey == deck.savedLink?.key ? navigation.catalog : nil
+    }
 
     var body: some View {
         Group {
+            if embedded {
+                let route = navigation.path.last
+                ZStack {
+                    libraryContent
+                        .opacity(route == nil ? 1 : 0)
+                        .allowsHitTesting(route == nil)
+                        .accessibilityHidden(route != nil)
+                    if let route, let library {
+                        VStack(spacing: 0) {
+                            Button("Back", systemImage: "chevron.left") {
+                                navigation.path.removeLast()
+                            }
+                            .buttonStyle(.glass)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 4)
+                            destination(route, library: library)
+                                .id(navigation.path)
+                        }
+                    }
+                }
+                .environment(\.embeddedDeckLibrary, navigation)
+                .environment(\.deckNavigation, navigation)
+            } else {
+                libraryContent
+                    .navigationDestination(for: DeckLibraryRoute.self) { route in
+                        if let library { destination(route, library: library) }
+                        else { ProgressView("Reading the Q2 library…") }
+                    }
+            }
+        }
+        .background(Color.groupedBackgroundBase)
+        .task(id: LoadKey(savedLink: deck.savedLink, link: deck.link, online: deck.online,
+                          retry: retry, revision: deck.libraryRevision)) {
+            await load()
+        }
+        .task(id: deck.link) {
+            hasMixtape = false
+            await checkMixtape()
+        }
+    }
+
+    private var libraryContent: some View {
+        Group {
             if let library {
-                List {
-                    Section {
-                        Button("Now Playing", systemImage: "play.circle", action: showPlayer)
-                        if let issue = deck.playbackIssue { Text(issue).font(.footnote).foregroundStyle(.secondary) }
+                if phoneLayout { phoneContent(for: library) }
+                else { content(for: library) }
+            } else if !deck.online {
+                ContentUnavailableView {
+                    Label("Q2 Disconnected", systemImage: "ipod")
+                } description: {
+                    Text(deck.playbackIssue ?? "Open Deck under Library → Apps on your Q2 to browse its music.")
+                }
+            } else if let error {
+                ContentUnavailableView {
+                    Label("Library Unavailable", systemImage: "opticaldisc")
+                } description: {
+                    Text(error)
+                } actions: {
+                    Button("Retry") { retry += 1 }.buttonStyle(.glassProminent)
+                }
+            } else {
+                ProgressView("Reading the Q2 library…")
+            }
+        }
+    }
+
+    private func content(for library: DeckLibrary) -> some View {
+        let search = navigation.search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let albums = matchingAlbums(in: library, query: search)
+        return GeometryReader { space in
+            let showsGrid = space.size.width >= 460 && !dynamicTypeSize.isAccessibilitySize
+            let columns = showsGrid
+                ? [GridItem(.adaptive(minimum: 146, maximum: 224), spacing: 16, alignment: .top)]
+                : [GridItem(.flexible())]
+            let letterEntries = albumLetterEntries(for: albums, in: library)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    browseHeader(search: search)
+                    HStack {
+                        Text("Albums").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                        Spacer()
+                        DeckSortMenu(title: "Sort Albums", selection: $albumSort)
                     }
-                    if search.isEmpty {
-                        Section("Browse") {
-                            NavigationLink {
-                                DeckArtistsView(deck: deck, library: library)
-                            } label: { Label("Artists", systemImage: "person.2") }
-                            NavigationLink {
-                                DeckFoldersView(deck: deck, library: library, title: "Folders", path: "")
-                            } label: { Label("Folders", systemImage: "folder") }
-                            NavigationLink {
-                                DeckPlaylistsView(deck: deck, library: library)
-                            } label: { Label("Playlists", systemImage: "music.note.list") }
+                    .padding(.horizontal, 20)
+                    .padding(.trailing, search.isEmpty && !letterEntries.isEmpty ? 22 : 0)
+
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: showsGrid ? 20 : 6) {
+                        ForEach(albums, id: \.self) { index in
+                            DeckAlbumLink(deck: deck, library: library, index: index,
+                                          showsYear: albumSort == .year, tile: showsGrid, showsDisclosure: !showsGrid)
+                                .id(library.albums[index].id)
                         }
                     }
-                    Section("Albums") {
-                        ForEach(library.albums.indices.filter {
-                            search.isEmpty || library.albums[$0].title.localizedCaseInsensitiveContains(search)
-                                || library.albums[$0].artist.localizedCaseInsensitiveContains(search)
-                        }, id: \.self) { index in
-                            DeckAlbumLink(deck: deck, library: library, index: index)
-                        }
-                    }
+                    .scrollTargetLayout()
+                    .padding(.horizontal, 20)
+                    .padding(.trailing, search.isEmpty && !letterEntries.isEmpty ? 18 : 0)
+
                     if !search.isEmpty {
-                        Section("Songs") {
-                            ForEach(library.tracks.filter {
-                                $0.t.localizedCaseInsensitiveContains(search) || $0.a.localizedCaseInsensitiveContains(search)
-                            }) { track in
-                                Button {
-                                    Task { await deck.send(DeckCommand(op: "play", tracks: [track.id])) }
-                                } label: { DeckRow(title: track.t, subtitle: track.a, icon: "music.note") }
-                                .disabled(!deck.online)
+                        if albums.isEmpty {
+                            Text("No matching albums")
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 20)
+                        }
+                        searchSongs(in: library, matching: search)
+                    }
+                }
+                .scrollPosition(id: $navigation.albumAnchor, anchor: .top)
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    DeckBrowseSearch(text: $navigation.search, prompt: "Albums, artists and songs")
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .contentMargins(.bottom, embedded ? 16 : 76, for: .scrollContent)
+                .refreshable {
+                    await load()
+                    await checkMixtape()
+                }
+                .overlay(alignment: .trailing) {
+                    if search.isEmpty {
+                        DeckLetterIndex(entries: letterEntries) { id in
+                            proxy.scrollTo(id, anchor: .top)
+                        }
+                        .padding(.top, 8)
+                        .padding(.bottom, embedded ? 8 : 76)
+                    }
+                }
+            }
+        }
+    }
+
+    private func phoneContent(for library: DeckLibrary) -> some View {
+        let query = navigation.search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let albums = matchingAlbums(in: library, query: query)
+        let letterEntries = albumLetterEntries(for: albums, in: library)
+        return ScrollViewReader { proxy in
+            List {
+                Group {
+                    if deck.online, let coverSync {
+                        Section {
+                            ProgressView("Saving album covers…", value: Double(coverSync.saved), total: Double(coverSync.total))
+                                .font(.footnote)
+                        }
+                    }
+                    if deck.syncLink.connected {
+                        Section {
+                            Label("Bluetooth control connected", systemImage: "antenna.radiowaves.left.and.right")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    } else if !deck.online {
+                        Section {
+                            Label("Saved library. Connect to your Q2 to play.", systemImage: "externaldrive")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    } else if let issue = deck.playbackIssue {
+                        Section { Text(issue).font(.footnote).foregroundStyle(.secondary) }
+                    }
+                    if query.isEmpty {
+                        Section("Browse") { categories(chips: false) }
+                    }
+                    Section {
+                        ForEach(albums, id: \.self) { index in
+                            DeckAlbumLink(deck: deck, library: library, index: index, showsYear: albumSort == .year)
+                                .id(library.albums[index].id)
+                                .padding(.trailing, query.isEmpty && !letterEntries.isEmpty ? 16 : 0)
+                        }
+                    } header: {
+                        HStack {
+                            Text("Albums")
+                            Spacer()
+                            DeckSortMenu(title: "Sort Albums", selection: $albumSort)
+                        }
+                        .padding(.trailing, query.isEmpty && !letterEntries.isEmpty ? 16 : 0)
+                    }
+                    if !query.isEmpty {
+                        Section {
+                            ForEach(matchingSongs(in: library, query: query)) { track in
+                                searchSong(track, in: library)
+                            }
+                        } header: {
+                            HStack {
+                                Text("Songs")
+                                Spacer()
+                                DeckSortMenu(title: "Sort Songs", selection: $songSort)
                             }
                         }
                     }
                 }
-                .searchable(text: $search, prompt: "Albums, artists and songs")
-                .refreshable { await load() }
-            } else if let error {
-                ContentUnavailableView {
-                    Label("Library Unavailable", systemImage: "opticaldisc")
-                } description: { Text(error) } actions: {
-                    Button("Retry") { retry += 1 }.buttonStyle(.glassProminent)
+                .listRowBackground(Color.rowBackgroundBase)
+            }
+            .basePalette()
+            .safeAreaInset(edge: .top, spacing: 0) {
+                DeckBrowseSearch(text: $navigation.search, prompt: "Albums, artists and songs")
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .contentMargins(.bottom, 76, for: .scrollContent)
+            .refreshable {
+                await load()
+                await checkMixtape()
+            }
+            .overlay(alignment: .trailing) {
+                if query.isEmpty {
+                    DeckLetterIndex(entries: letterEntries) { id in
+                        proxy.scrollTo(id, anchor: .top)
+                    }
+                    .padding(.top, 8)
+                    .padding(.bottom, 76)
                 }
-            } else { ProgressView("Reading the Q2 library…") }
-        }
-        .task(id: LoadKey(link: deck.link, retry: retry)) {
-            library = nil
-            error = nil
-            await load()
+            }
         }
     }
 
-    private struct LoadKey: Equatable { let link: Q2Link?; let retry: Int }
+    private func albumLetterEntries(for albums: [Int], in library: DeckLibrary) -> [(letter: String, id: String)] {
+        guard albumSort != .year, albums.count >= 20 else { return [] }
+        return DeckLetterIndex.entries(for: albums) { index in
+            let album = library.albums[index]
+            let source = albumSort == .title ? album.title : album.artist
+            return (DeckLibrary.letterGroup(for: source), album.id)
+        }
+    }
+
+    private func matchingAlbums(in library: DeckLibrary, query: String) -> [Int] {
+        library.albumOrder[albumSort, default: []].filter {
+            query.isEmpty || library.albums[$0].title.localizedCaseInsensitiveContains(query)
+                || library.albums[$0].artist.localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    private func browseHeader(search: String) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if deck.online, let coverSync {
+                ProgressView("Saving album covers…", value: Double(coverSync.saved), total: Double(coverSync.total))
+                    .font(.footnote)
+            }
+            if deck.syncLink.connected {
+                Label("Bluetooth control connected", systemImage: "antenna.radiowaves.left.and.right")
+                    .font(.footnote).foregroundStyle(.secondary)
+            } else if !deck.online {
+                Label("Saved library. Connect to your Q2 to play.", systemImage: "externaldrive")
+                    .font(.footnote).foregroundStyle(.secondary)
+            } else if let issue = deck.playbackIssue {
+                Text(issue).font(.footnote).foregroundStyle(.secondary)
+            }
+            if search.isEmpty {
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 8) { categories() }
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack { categories() }
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack { offlineCategories() }
+                            if deck.online {
+                                HStack { onlineCategories() }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 8)
+    }
+
+    @ViewBuilder private func categories(chips: Bool = true) -> some View {
+        offlineCategories(chips: chips)
+        if deck.online { onlineCategories(chips: chips) }
+    }
+
+    @ViewBuilder private func offlineCategories(chips: Bool = true) -> some View {
+        category("Artists", icon: "person.2", route: .artists, chip: chips)
+        category("Songs", icon: "music.note", route: .songs, chip: chips)
+        category("Genres", icon: "guitars", route: .genres, chip: chips)
+    }
+
+    @ViewBuilder private func onlineCategories(chips: Bool = true) -> some View {
+        category("Folders", icon: "folder", route: .folder(title: "Folders", path: ""), chip: chips)
+        category("Playlists", icon: "music.note.list", route: .playlists, chip: chips)
+        if hasMixtape { category("Mixes", icon: "recordingtape", route: .mixes, chip: chips) }
+    }
+
+    @ViewBuilder private func category(_ title: LocalizedStringKey, icon: String, route: DeckLibraryRoute,
+                                      chip: Bool) -> some View {
+        if chip {
+            DeckLibraryLink(route: route) {
+                browseLabel(title, icon: icon)
+                    .font(.subheadline)
+                    .lineLimit(1)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 44)
+                    .background(.fill.quaternary, in: .capsule)
+            }
+            .buttonStyle(.plain)
+        } else {
+            NavigationLink(value: route) { browseLabel(title, icon: icon) }
+        }
+    }
+
+    private func searchSongs(in library: DeckLibrary, matching search: String) -> some View {
+        let tracks = matchingSongs(in: library, query: search)
+        return LazyVStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Songs").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                Spacer()
+                DeckSortMenu(title: "Sort Songs", selection: $songSort)
+            }
+            if tracks.isEmpty {
+                Text("No matching songs").foregroundStyle(.secondary)
+            }
+            ForEach(tracks) { track in
+                searchSong(track, in: library).buttonStyle(.plain)
+            }
+        }
+        .padding(20)
+    }
+
+    private func matchingSongs(in library: DeckLibrary, query: String) -> [DeckLibrary.Track] {
+        library.sortedSongs(by: songSort, recentIDs: navigation.recentSongIDs).filter {
+            $0.t.localizedCaseInsensitiveContains(query) || $0.a.localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    private func searchSong(_ track: DeckLibrary.Track, in library: DeckLibrary) -> some View {
+        let albumID = library.albums.indices.contains(track.al) ? library.albums[track.al].id : nil
+        return Button {
+            Task { await deck.play(track, wifiCommand: DeckCommand(op: "play", tracks: [track.id])) }
+        } label: {
+            DeckSongRow(deck: deck, track: track, library: library)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .disabled(!deck.canPlay(track))
+        .deckQueueActions(deck: deck, tracks: [track.id], albumID: albumID, artistID: library.artistID(forAlbumIndex: track.al))
+    }
+
+    private func search(for route: DeckLibraryRoute) -> Binding<String> {
+        Binding(get: { navigation.pageSearch[route, default: ""] },
+                set: { navigation.pageSearch[route] = $0 })
+    }
+
+    @ViewBuilder private func destination(_ route: DeckLibraryRoute, library: DeckLibrary) -> some View {
+        switch route {
+        case .artists:
+            DeckArtistsView(deck: deck, library: library, search: search(for: route))
+        case .songs:
+            DeckSongsView(deck: deck, library: library, recentIDs: navigation.recentSongIDs,
+                          search: search(for: route), showsRecent: $navigation.showsRecentSongs,
+                          refresh: { await load() })
+        case .genres:
+            DeckGenresView(deck: deck, library: library, search: search(for: route))
+        case .playlists:
+            DeckPlaylistsView(deck: deck, library: library, search: search(for: route))
+        case .mixes:
+            MixesView(deck: deck)
+        case .mixSeed(let kind):
+            MixSeedPicker(deck: deck, kind: kind)
+        case .mixDetail(let name, let key, let track):
+            MixDetail(deck: deck, name: name, key: key, track: track)
+        case .album(let id):
+            if let index = library.albums.firstIndex(where: { $0.id == id }) {
+                DeckAlbumPage(deck: deck, library: library, index: index, navigation: navigation)
+            } else { missingItem }
+        case .artist(let id):
+            if let artist = library.artist(matching: id) {
+                DeckArtistAlbumsView(deck: deck, library: library, artist: artist)
+            } else { missingItem }
+        case .artistSongs(let id):
+            if let artist = library.artist(matching: id) {
+                DeckArtistSongsView(deck: deck, library: library, artist: artist, search: search(for: route))
+            } else { missingItem }
+        case .genre(let id):
+            if let genre = library.genres.first(where: { $0.id == id }) {
+                DeckGenreAlbumsView(deck: deck, library: library, genre: genre, search: search(for: route))
+            } else { missingItem }
+        case .folder(let title, let path):
+            DeckFoldersView(deck: deck, library: library, title: title, path: path, search: search(for: route))
+        case .playlist(let id, let name):
+            DeckPlaylistTracks(deck: deck, library: library, id: id, name: name, search: search(for: route))
+        }
+    }
+
+    private var missingItem: some View {
+        ContentUnavailableView("Library Item Unavailable", systemImage: "music.note")
+    }
+
+    private func browseLabel(_ title: LocalizedStringKey, icon: String) -> some View {
+        Label {
+            Text(title)
+        } icon: {
+            Image(systemName: icon).foregroundStyle(deckAccent)
+        }
+    }
+
+    private struct LoadKey: Equatable {
+        let savedLink: Q2Link?
+        let link: Q2Link?
+        let online: Bool
+        let retry: Int
+        let revision: UUID
+    }
+
+    private func checkMixtape() async {
+        guard let client = deck.client else { return }
+        guard let available = try? await client.hasMixtape(),
+              !Task.isCancelled, deck.link == client.link else { return }
+        hasMixtape = available
+    }
 
     private func load() async {
-        guard let client = deck.client else { return }
-        do {
-            let result = try await client.library()
-            try Task.checkCancellation()
-            library = result
-            error = nil
+        guard let savedLink = deck.savedLink else { return }
+        if library == nil, let cached = await DeckLibraryCache.load(for: savedLink),
+           !Task.isCancelled, savedLink.key == deck.savedLink?.key, library == nil {
+            navigation.catalogKey = savedLink.key
+            navigation.catalog = cached
+            navigation.recentSongIDs = DeckLibraryCache.recentlyAdded(for: savedLink)
         }
-        catch is CancellationError {} catch { self.error = error.localizedDescription }
+        guard deck.online, let client = deck.client, client.link.key == savedLink.key,
+              !Task.isCancelled else { return }
+        let downloadID = UUID()
+        navigation.downloadID = downloadID
+        do {
+            let result = try await client.downloadLibrary()
+            try Task.checkCancellation()
+            guard deck.link == client.link, navigation.downloadID == downloadID else { return }
+            if !result.library.tracks.isEmpty {
+                navigation.recentSongIDs = DeckLibraryCache.recordSongs(in: result.library, previous: library,
+                                                                       for: client.link)
+            }
+            try? DeckLibraryCache.save(result.data, for: client.link)
+            navigation.catalogKey = client.link.key
+            navigation.catalog = result.library
+            deck.rememberLibrary(result.library, for: client.link)
+            error = nil
+            await saveAlbumCovers(result.library, from: client)
+        }
+        catch {
+            guard !Task.isCancelled, deck.link == client.link, navigation.downloadID == downloadID else { return }
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func saveAlbumCovers(_ library: DeckLibrary, from client: DeckClient) async {
+        guard coverSync == nil else { return }
+        let size = DeckLibraryCache.thumbnailSize
+        let missing = library.albums.compactMap(\.artworkPath).filter {
+            !DeckLibraryCache.hasThumbnail($0, for: client.link)
+        }
+        guard !missing.isEmpty else { return }
+        coverSync = (0, missing.count)
+        defer { coverSync = nil }
+        for (index, path) in missing.enumerated() {
+            guard !Task.isCancelled, deck.online, deck.client?.link == client.link else { return }
+            if !DeckLibraryCache.hasThumbnail(path, for: client.link) {
+                do {
+                    let data = try await client.artwork(path, size: size)
+                    guard !Task.isCancelled, deck.online, deck.client?.link == client.link else { return }
+                    if UIImage(data: data) != nil {
+                        DeckLibraryCache.saveCover(data, path: path, size: size, for: client.link)
+                    }
+                } catch DeckError.missing {
+                    // The album can be removed or its cover can change during the sync.
+                } catch {
+                    return
+                }
+            }
+            coverSync = (index + 1, missing.count)
+        }
+    }
+}
+
+private struct DeckSortMenu<Order: Hashable & CaseIterable & RawRepresentable>: View where Order.RawValue == String {
+    let title: LocalizedStringKey
+    @Binding var selection: Order
+    @Environment(\.deckAccent) private var deckAccent
+
+    var body: some View {
+        Menu {
+            Picker(title, selection: $selection) {
+                ForEach(Array(Order.allCases), id: \.self) { order in
+                    Text(order.rawValue.capitalized).tag(order)
+                }
+            }
+        } label: {
+            Label("Sort", systemImage: "arrow.up.arrow.down")
+                .font(.subheadline)
+                .textCase(nil)
+                .foregroundStyle(deckAccent)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(title)
+        .accessibilityValue(selection.rawValue.capitalized)
+    }
+}
+
+private struct DeckSongsView: View {
+    let deck: DeckSession
+    let library: DeckLibrary
+    let recentIDs: [String]
+    @Environment(\.deckAccent) private var deckAccent
+    @AppStorage("deck.songs.sort") private var sort = DeckLibrary.SongSort.title
+    @AppStorage("deck.recent-songs.sort") private var recentSort = DeckLibrary.SongSort.recentlyAdded
+    @Binding var search: String
+    @Binding var showsRecent: Bool
+    let refresh: () async -> Void
+
+    var body: some View {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tracks = library.sortedSongs(by: showsRecent ? recentSort : sort,
+                                         recentIDs: recentIDs, onlyRecent: showsRecent).filter {
+            query.isEmpty || $0.t.localizedStandardContains(query) || $0.a.localizedStandardContains(query)
+        }
+        let letterEntries = songLetterEntries(for: tracks)
+        ScrollViewReader { proxy in
+            List {
+                Group {
+                    if tracks.isEmpty {
+                        if !query.isEmpty {
+                            ContentUnavailableView.search(text: query)
+                        } else if showsRecent {
+                            ContentUnavailableView("No Recently Added Songs", systemImage: "clock",
+                                                   description: Text("Songs first seen after Deck’s initial library sync appear here."))
+                        } else {
+                            ContentUnavailableView("No Songs", systemImage: "music.note")
+                        }
+                    } else {
+                        DeckTrackRows(deck: deck, tracks: tracks, library: library)
+                    }
+                }
+                .listRowBackground(Color.rowBackgroundBase)
+            }
+            .basePalette()
+            .scrollDismissesKeyboard(.interactively)
+            .refreshable { await refresh() }
+            .contentMargins(.trailing, !letterEntries.isEmpty && query.isEmpty ? 20 : 0, for: .scrollContent)
+            .overlay(alignment: .trailing) {
+                if query.isEmpty {
+                    DeckLetterIndex(entries: letterEntries) { id in
+                        proxy.scrollTo(id, anchor: .top)
+                    }
+                }
+            }
+        }
+        .deckBrowseHeader("Songs") {
+            VStack(alignment: .leading, spacing: 4) {
+                songActions(tracks)
+                if deck.syncLink.connected {
+                    Text("Play All is available over Wi-Fi.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .padding(.horizontal, 20)
+                } else if tracks.count > DeckSession.queueLimit {
+                    Text("Play All queues the first \(DeckSession.queueLimit) songs.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .padding(.horizontal, 20)
+                }
+                DeckBrowseSearch(text: $search, prompt: "Search songs")
+            }
+        }
+        .modifier(DeckLibrarySettingsButton())
+    }
+
+    private func songLetterEntries(for tracks: [DeckLibrary.Track]) -> [(letter: String, id: String)] {
+        guard !showsRecent, tracks.count >= 30 else { return [] }
+        return DeckLetterIndex.entries(for: tracks) { track in
+            let source: String
+            switch sort {
+            case .title, .recentlyAdded: source = track.t
+            case .artist: source = track.a
+            case .album: source = library.albums.indices.contains(track.al) ? library.albums[track.al].title : track.t
+            }
+            return (DeckLibrary.letterGroup(for: source), track.id)
+        }
+    }
+
+    @ViewBuilder private func songActions(_ tracks: [DeckLibrary.Track]) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { actionButtons(tracks) }
+            VStack(alignment: .leading, spacing: 4) { actionButtons(tracks) }
+        }
+        .padding(.horizontal, 20)
+    }
+
+    @ViewBuilder private func actionButtons(_ tracks: [DeckLibrary.Track]) -> some View {
+        Button("Play All", systemImage: "play.fill") {
+            guard deck.online else { return }
+            Task { await deck.playSongs(tracks) }
+        }
+        .buttonStyle(.glass)
+        .disabled(!deck.online || tracks.isEmpty)
+        Toggle("Recently Added", systemImage: "clock", isOn: $showsRecent)
+            .toggleStyle(.button)
+            .tint(showsRecent ? deckAccent : .primary)
+        DeckSortMenu(title: "Sort Songs", selection: showsRecent ? $recentSort : $sort)
+    }
+}
+
+private struct DeckGenresView: View {
+    let deck: DeckSession
+    let library: DeckLibrary
+    @Binding var search: String
+
+    var body: some View {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let genres = library.genres.filter { query.isEmpty || $0.name.localizedStandardContains(query) }
+        List {
+            Group {
+                if genres.isEmpty {
+                    if query.isEmpty {
+                        ContentUnavailableView("No Genres", systemImage: "guitars",
+                                               description: Text("Add genre tags to your music to browse it here."))
+                    } else {
+                        ContentUnavailableView.search(text: query)
+                    }
+                } else {
+                    ForEach(genres) { genre in
+                        DeckLibraryLink(route: DeckLibraryRoute.genre(genre.id), showsDisclosure: true) {
+                            let albums = genre.albums.count == 1 ? "1 album" : "\(genre.albums.count) albums"
+                            let songs = genre.songCount == 1 ? "1 song" : "\(genre.songCount) songs"
+                            HStack(spacing: 12) {
+                                if let index = genre.albums.first(where: { library.albums[$0].art == true }) ?? genre.albums.first {
+                                    DeckAlbumArtwork(deck: deck, album: library.albums[index], points: 44, pixels: 96)
+                                }
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(genre.name).font(.body.weight(.medium))
+                                    Text("\(albums) · \(songs)")
+                                        .font(.footnote).foregroundStyle(.secondary)
+                                }
+                            }
+                            .accessibilityElement(children: .combine)
+                        }
+                    }
+                }
+            }
+            .listRowBackground(Color.rowBackgroundBase)
+        }
+        .basePalette()
+        .scrollDismissesKeyboard(.interactively)
+        .deckBrowseHeader("Genres") {
+            DeckBrowseSearch(text: $search, prompt: "Search genres")
+        }
+        .modifier(DeckLibrarySettingsButton())
+    }
+}
+
+struct DeckBrowseSearch: View {
+    @Binding var text: String
+    let prompt: String
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            TextField(prompt, text: $text)
+                .focused($focused)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .submitLabel(.search)
+                .onSubmit { focused = false }
+            if !text.isEmpty {
+                Button("Clear Search", systemImage: "xmark.circle.fill") { text = "" }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 44)
+        .background(.fill.tertiary, in: .rect(cornerRadius: 12))
+        .padding(.horizontal, 20)
+        .padding(.bottom, 8)
+        .background(Color.groupedBackgroundBase)
+    }
+}
+
+extension View {
+    func deckBrowseHeader<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        deckBrowseHeader(title, trailing: { EmptyView() }, content: content)
+    }
+
+    func deckBrowseHeader<Trailing: View, Content: View>(
+        _ title: String,
+        @ViewBuilder trailing: () -> Trailing,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        let headerContent = content()
+        let trailingContent = trailing()
+        return safeAreaInset(edge: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    Text(title)
+                        .font(.largeTitle.bold())
+                        .lineLimit(2)
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 0)
+                    trailingContent
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                headerContent
+            }
+            .background(Color.groupedBackgroundBase)
+        }
+        .navigationTitle("")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    func deckBrowsePlayHeader(_ title: String, summary: String, deck: DeckSession, tracks: [DeckLibrary.Track]) -> some View {
+        deckBrowsePlayHeader(title, summary: summary, deck: deck, tracks: tracks) { EmptyView() }
+    }
+
+    func deckBrowsePlayHeader<Extra: View>(_ title: String, summary: String, deck: DeckSession,
+                                            tracks: [DeckLibrary.Track],
+                                            @ViewBuilder extra: () -> Extra) -> some View {
+        let extraContent = extra()
+        return deckBrowseHeader(title) {
+            VStack(spacing: 0) {
+                if !tracks.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(summary)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        DeckPlayButtons(deck: deck, tracks: tracks, showsQueueMenu: true)
+                            .frame(maxWidth: 306)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 8)
+                }
+                extraContent
+            }
+        }
     }
 }
 
@@ -303,36 +1236,471 @@ private struct DeckAlbumLink: View {
     let deck: DeckSession
     let library: DeckLibrary
     let index: Int
+    var showsArtist = true
+    var showsYear = false
+    var tile = false
+    var showsDisclosure = false
+    @Environment(\.embeddedDeckLibrary) private var embeddedDeckLibrary
 
     var body: some View {
         let album = library.albums[index]
-        NavigationLink {
-            List {
-                DeckTrackRows(deck: deck, tracks: library.tracks.filter { $0.al == index })
+        let subtitle = [
+            showsYear || !showsArtist ? album.year.flatMap { $0 > 0 ? String($0) : nil } : nil,
+            showsArtist ? DeckLibrary.artistDisplayName(album.artist) : nil
+        ].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        DeckLibraryLink(route: DeckLibraryRoute.album(album.id)) {
+            if tile {
+                VStack(alignment: .leading, spacing: 8) {
+                    DeckLibraryArtwork(deck: deck, path: album.artworkPath, points: nil,
+                                       pixels: DeckLibraryCache.thumbnailSize)
+                    titles(album.title, subtitle: subtitle)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .accessibilityElement(children: .combine)
+            } else {
+                HStack(spacing: 12) {
+                    DeckAlbumArtwork(deck: deck, album: album, points: 44, pixels: 96)
+                    titles(album.title, subtitle: subtitle)
+                    Spacer(minLength: 0)
+                    if showsDisclosure || embeddedDeckLibrary != nil {
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .padding(.vertical, showsDisclosure || embeddedDeckLibrary != nil ? 4 : 0)
+                .contentShape(Rectangle())
+                .accessibilityElement(children: .combine)
             }
-            .navigationTitle(album.title)
-        } label: {
-            DeckRow(title: album.title, subtitle: album.artist, icon: "record.circle")
         }
+        .buttonStyle(.plain)
+    }
+
+    private func titles(_ title: String, subtitle: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.body.weight(.medium)).lineLimit(2)
+            if !subtitle.isEmpty {
+                Text(subtitle).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
+    }
+}
+
+private struct DeckAlbumPage: View {
+    let deck: DeckSession
+    let library: DeckLibrary
+    let index: Int
+    let navigation: DeckLibraryNavigation
+    @Environment(\.deckAccent) private var deckAccent
+    @Environment(\.embeddedDeckLibrary) private var embeddedDeckLibrary
+
+    var body: some View {
+        let album = library.albums[index]
+        let artistName = DeckLibrary.artistDisplayName(album.artist)
+        let tracks = library.tracks.filter { $0.al == index }
+        let discs = Dictionary(grouping: tracks.indices) { max(1, tracks[$0].d) }
+        let metadata = [album.genre, album.year.flatMap { $0 > 0 ? String($0) : nil }]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        List {
+            VStack(spacing: 12) {
+                DeckAlbumArtwork(deck: deck, album: album, points: 228, pixels: 384)
+                    .shadow(color: .black.opacity(0.18), radius: 16, y: 8)
+                    .padding(.bottom, 4)
+                VStack(spacing: 4) {
+                    Text(album.title)
+                        .font(.title2.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    if !artistName.isEmpty {
+                        Button {
+                            if let artistID = library.artistID(forAlbumIndex: index) {
+                                navigation.path.append(.artist(artistID))
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Text(artistName)
+                                    .foregroundStyle(deckAccent)
+                                    .multilineTextAlignment(.center)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                    .accessibilityHidden(true)
+                            }
+                            .font(.subheadline)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if !metadata.isEmpty {
+                        Text(metadata).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .multilineTextAlignment(.center)
+                if let first = tracks.first {
+                    DeckPlayButtons(deck: deck, tracks: tracks, playDisabled: !deck.canPlay(first),
+                                    showsQueueMenu: true) {
+                        await deck.playAlbum(album, tracks: tracks, startingAt: 0)
+                    }
+                    .frame(maxWidth: 306)
+                    .padding(.top, 4)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+            if discs.count > 1 {
+                ForEach(discs.keys.sorted(), id: \.self) { disc in
+                    Section("Disc \(disc)") {
+                        DeckTrackRows(deck: deck, tracks: tracks, library: library, album: album,
+                                      indices: discs[disc])
+                    }
+                    .listRowBackground(Color.rowBackgroundBase)
+                }
+            } else if !tracks.isEmpty {
+                Section("Tracks") {
+                    DeckTrackRows(deck: deck, tracks: tracks, library: library, album: album)
+                }
+                .listRowBackground(Color.rowBackgroundBase)
+            }
+            if !tracks.isEmpty {
+                Text(DeckLibrary.durationSummary(for: tracks))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
+        }
+        .basePalette()
+        .contentMargins(.top, 8, for: .scrollContent)
+        .listSectionSpacing(.compact)
+        .navigationTitle(embeddedDeckLibrary == nil ? "Album" : "")
+        .navigationBarTitleDisplayMode(.inline)
+        .modifier(DeckLibrarySettingsButton())
+    }
+}
+
+private struct DeckArtistAlbumsView: View {
+    let deck: DeckSession
+    let library: DeckLibrary
+    let artist: DeckLibrary.Artist
+    @Environment(\.deckAccent) private var deckAccent
+
+    var body: some View {
+        let songs = library.tracks(forArtist: artist)
+        let preview = Array(songs.prefix(6))
+        List {
+            VStack(spacing: 10) {
+                if let index = artist.albumIndices.first(where: { library.albums[$0].art == true })
+                    ?? artist.albumIndices.first(where: { library.albums[$0].art != false })
+                    ?? artist.albumIndices.first {
+                    DeckAlbumArtwork(deck: deck, album: library.albums[index], points: 112, pixels: 192)
+                        .clipShape(.circle)
+                        .shadow(color: .black.opacity(0.16), radius: 12, y: 6)
+                }
+                Text(artist.name)
+                    .font(.title2.weight(.semibold))
+                    .multilineTextAlignment(.center)
+                    .accessibilityAddTraits(.isHeader)
+                Text(songs.isEmpty ? artist.albumCount : "\(artist.albumCount) · \(DeckLibrary.durationSummary(for: songs))")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                if !songs.isEmpty {
+                    DeckPlayButtons(deck: deck, tracks: songs, showsQueueMenu: true)
+                        .frame(maxWidth: 306)
+                        .padding(.top, 2)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 6)
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+            Section(artist.albumCount) {
+                ForEach(artist.albumIndices, id: \.self) { index in
+                    DeckAlbumLink(deck: deck, library: library, index: index, showsArtist: false)
+                }
+            }
+            .listRowBackground(Color.rowBackgroundBase)
+            if !preview.isEmpty {
+                Section {
+                    DeckTrackRows(deck: deck, tracks: songs, library: library, indices: Array(preview.indices))
+                } header: {
+                    HStack {
+                        Text("Songs")
+                        Spacer()
+                        if songs.count > preview.count {
+                            DeckLibraryLink(route: .artistSongs(artist.id)) {
+                                Text("See All")
+                                    .font(.subheadline)
+                                    .textCase(nil)
+                                    .foregroundStyle(deckAccent)
+                            }
+                        }
+                    }
+                }
+                .listRowBackground(Color.rowBackgroundBase)
+            }
+        }
+        .basePalette()
+        .contentMargins(.top, 8, for: .scrollContent)
+        .listSectionSpacing(.compact)
+        .navigationTitle("")
+        .navigationBarTitleDisplayMode(.inline)
+        .modifier(DeckLibrarySettingsButton())
+    }
+}
+
+private struct DeckArtistSongsView: View {
+    let deck: DeckSession
+    let library: DeckLibrary
+    let artist: DeckLibrary.Artist
+    @Binding var search: String
+
+    var body: some View {
+        let songs = library.tracks(forArtist: artist)
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = songs.filter {
+            query.isEmpty || $0.t.localizedStandardContains(query) || $0.a.localizedStandardContains(query)
+        }
+        List {
+            Group {
+                if matches.isEmpty {
+                    ContentUnavailableView.search(text: query)
+                } else {
+                    DeckTrackRows(deck: deck, tracks: matches, library: library)
+                }
+            }
+            .listRowBackground(Color.rowBackgroundBase)
+        }
+        .basePalette()
+        .scrollDismissesKeyboard(.interactively)
+        .deckBrowsePlayHeader(artist.name, summary: DeckLibrary.durationSummary(for: songs), deck: deck, tracks: songs) {
+            if !songs.isEmpty {
+                DeckBrowseSearch(text: $search, prompt: "Search songs")
+            }
+        }
+        .modifier(DeckLibrarySettingsButton())
+    }
+}
+
+private struct DeckGenreAlbumsView: View {
+    let deck: DeckSession
+    let library: DeckLibrary
+    let genre: DeckLibrary.Genre
+    @Binding var search: String
+
+    var body: some View {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matchingAlbums = genre.albums.filter { index in
+            query.isEmpty
+                || library.albums[index].title.localizedStandardContains(query)
+                || library.albums[index].artist.localizedStandardContains(query)
+        }
+        let songs = genre.albums.flatMap { albumIndex in
+            library.tracks.filter { $0.al == albumIndex }
+        }
+        let albumWord = genre.albums.count == 1 ? "1 album" : "\(genre.albums.count) albums"
+        List {
+            Group {
+                if matchingAlbums.isEmpty {
+                    ContentUnavailableView.search(text: query)
+                } else {
+                    ForEach(matchingAlbums, id: \.self) { index in
+                        DeckAlbumLink(deck: deck, library: library, index: index)
+                    }
+                }
+            }
+            .listRowBackground(Color.rowBackgroundBase)
+        }
+        .basePalette()
+        .scrollDismissesKeyboard(.interactively)
+        .deckBrowsePlayHeader(genre.name, summary: "\(albumWord) · \(DeckLibrary.durationSummary(for: songs))",
+                              deck: deck, tracks: songs) {
+            if genre.albums.count > 1 {
+                DeckBrowseSearch(text: $search, prompt: "Search albums")
+            }
+        }
+        .modifier(DeckLibrarySettingsButton())
+    }
+}
+
+private struct DeckAlbumArtwork: View {
+    let deck: DeckSession
+    let album: DeckLibrary.Album
+    let points: CGFloat
+    let pixels: Int
+    var body: some View {
+        DeckLibraryArtwork(deck: deck, path: album.artworkPath, points: points, pixels: pixels)
+    }
+}
+
+struct DeckLibraryArtwork: View {
+    private static let memoryCache = NSCache<NSString, UIImage>()
+
+    let deck: DeckSession
+    let path: String?
+    var fallback: String? = nil
+    let points: CGFloat?
+    let pixels: Int
+    @State private var image: UIImage?
+
+    private struct LoadKey: Equatable {
+        let link: Q2Link?
+        let online: Bool
+        let path: String?
+        let fallback: String?
+        let pixels: Int
+    }
+
+    var body: some View {
+        let key = LoadKey(link: deck.savedLink, online: deck.online, path: path, fallback: fallback, pixels: pixels)
+        DeckCover(image: image ?? memoryImage(), radius: (points ?? 60) < 60 ? 8 : 16)
+            .frame(width: points, height: points)
+            .task(id: key) {
+                await load()
+            }
+    }
+
+    private func memoryKey(_ route: String, size: Int, link: Q2Link) -> NSString {
+        "\(link.key)|\(size)|\(route)" as NSString
+    }
+
+    private func memoryImage() -> UIImage? {
+        guard let link = deck.savedLink, let path else { return nil }
+        if let exact = Self.memoryCache.object(forKey: memoryKey(path, size: pixels, link: link)) {
+            return exact
+        }
+        if pixels > DeckLibraryCache.thumbnailSize,
+           let thumb = Self.memoryCache.object(forKey: memoryKey(path, size: DeckLibraryCache.thumbnailSize, link: link)) {
+            return thumb
+        }
+        if let fallback {
+            if let hit = Self.memoryCache.object(forKey: memoryKey(fallback, size: pixels, link: link)) {
+                return hit
+            }
+            if pixels > DeckLibraryCache.thumbnailSize,
+               let thumb = Self.memoryCache.object(forKey: memoryKey(fallback, size: DeckLibraryCache.thumbnailSize, link: link)) {
+                return thumb
+            }
+        }
+        return nil
+    }
+
+    private func load() async {
+        image = memoryImage()
+        guard let link = deck.savedLink, let path else { return }
+        let client = deck.online ? deck.client : nil
+        func cached(_ route: String, size: Int) -> UIImage? {
+            if let hit = Self.memoryCache.object(forKey: memoryKey(route, size: size, link: link)) {
+                return hit
+            }
+            guard let data = DeckLibraryCache.cover(route, size: size, for: link, offline: client == nil),
+                  let cover = UIImage(data: data) else { return nil }
+            Self.memoryCache.setObject(cover, forKey: memoryKey(route, size: size, link: link))
+            return cover
+        }
+        if let cover = cached(path, size: pixels) {
+            image = cover
+            return
+        }
+        if pixels > DeckLibraryCache.thumbnailSize {
+            image = cached(path, size: DeckLibraryCache.thumbnailSize)
+        }
+        if image == nil, let fallback {
+            image = cached(fallback, size: pixels)
+                ?? (pixels > DeckLibraryCache.thumbnailSize ? cached(fallback, size: DeckLibraryCache.thumbnailSize) : nil)
+        }
+        guard let client else { return }
+        for route in [path, image == nil ? fallback : nil].compactMap({ $0 }) {
+            guard !Task.isCancelled else { return }
+            if let data = try? await client.artwork(route, size: pixels), let cover = UIImage(data: data),
+               !Task.isCancelled, deck.savedLink == link {
+                Self.memoryCache.setObject(cover, forKey: memoryKey(route, size: pixels, link: link))
+                DeckLibraryCache.saveCover(data, path: route, size: pixels, for: link)
+                image = cover
+                return
+            }
+        }
+    }
+}
+
+private struct DeckSongRow: View {
+    let deck: DeckSession
+    let track: DeckLibrary.Track
+    let library: DeckLibrary
+
+    var body: some View {
+        let album = library.albums.indices.contains(track.al) ? library.albums[track.al] : nil
+        let fallback = album?.artworkPath
+        HStack(spacing: 12) {
+            DeckLibraryArtwork(deck: deck, path: "/api/art/track/\(track.id)", fallback: fallback, points: 44, pixels: 96)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(track.t).font(.body.weight(.medium)).foregroundStyle(.primary).lineLimit(2)
+                if !track.a.isEmpty {
+                    Text(track.a).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 
 private struct DeckArtistsView: View {
     let deck: DeckSession
     let library: DeckLibrary
+    @Binding var search: String
 
     var body: some View {
-        let artists = Dictionary(grouping: library.albums.indices) { library.albums[$0].artist }
-        List(artists.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }, id: \.self) { artist in
-            let name = artist.isEmpty ? "Unknown Artist" : artist
-            NavigationLink(name) {
-                List(artists[artist] ?? [], id: \.self) { index in
-                    DeckAlbumLink(deck: deck, library: library, index: index)
+        let query = DeckLibrary.artistKey(search)
+        let artists = library.artists.filter { query.isEmpty || DeckLibrary.artistKey($0.name).contains(query) }
+        let letterEntries = artists.count >= 20 ? DeckLetterIndex.entries(for: artists) {
+            (DeckLibrary.letterGroup(for: $0.name, ignoreLeadingThe: false), $0.id)
+        } : []
+        Group {
+            if artists.isEmpty {
+                if query.isEmpty {
+                    ContentUnavailableView("No Artists", systemImage: "person.2")
+                } else {
+                    ContentUnavailableView.search(text: search)
                 }
-                .navigationTitle(name)
+            } else {
+                ScrollViewReader { proxy in
+                    List(artists) { artist in
+                        DeckLibraryLink(route: DeckLibraryRoute.artist(artist.id), showsDisclosure: true) {
+                            HStack(spacing: 12) {
+                                if let index = artist.albumIndices.first(where: { library.albums[$0].art == true })
+                                    ?? artist.albumIndices.first(where: { library.albums[$0].art != false })
+                                    ?? artist.albumIndices.first {
+                                    DeckAlbumArtwork(deck: deck, album: library.albums[index], points: 44, pixels: 96)
+                                        .clipShape(.circle)
+                                }
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(artist.name).font(.body.weight(.medium)).lineLimit(2)
+                                    Text(artist.albumCount).font(.footnote).foregroundStyle(.secondary)
+                                }
+                            }
+                            .accessibilityElement(children: .combine)
+                        }
+                        .id(artist.id)
+                        .listRowBackground(Color.rowBackgroundBase)
+                    }
+                    .basePalette()
+                    .scrollDismissesKeyboard(.interactively)
+                    .contentMargins(.trailing, !letterEntries.isEmpty && query.isEmpty ? 20 : 0, for: .scrollContent)
+                    .overlay(alignment: .trailing) {
+                        if query.isEmpty {
+                            DeckLetterIndex(entries: letterEntries) { id in
+                                proxy.scrollTo(id, anchor: .top)
+                            }
+                        }
+                    }
+                }
             }
         }
-        .navigationTitle("Artists")
+        .deckBrowseHeader("Artists") {
+            DeckBrowseSearch(text: $search, prompt: "Search artists")
+        }
+        .modifier(DeckLibrarySettingsButton())
     }
 }
 
@@ -341,22 +1709,67 @@ private struct DeckFoldersView: View {
     let library: DeckLibrary
     let title: String
     let path: String
+    @Binding var search: String
+    @Environment(\.deckAccent) private var deckAccent
     @State private var folder: DeckFolder?
     @State private var error: String?
 
     var body: some View {
-        List {
-            if let folder {
-                ForEach(folder.dirs ?? []) { directory in
-                    NavigationLink {
-                        DeckFoldersView(deck: deck, library: library, title: directory.name, path: directory.path)
-                    } label: { Label(directory.name, systemImage: "folder") }
-                }
-                DeckTrackRows(deck: deck, tracks: resolvedTracks(folder.tracks ?? [], in: library))
-            } else if let error { Text(error) }
-            else { ProgressView() }
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tracks = resolvedTracks(folder?.tracks ?? [], in: library)
+        let dirs = (folder?.dirs ?? []).filter { query.isEmpty || $0.name.localizedStandardContains(query) }
+        let matchingTracks = tracks.filter {
+            query.isEmpty || $0.t.localizedStandardContains(query) || $0.a.localizedStandardContains(query)
         }
-        .navigationTitle(title)
+        List {
+            Group {
+                if folder != nil {
+                    if !dirs.isEmpty {
+                        Section(matchingTracks.isEmpty ? "" : "Folders") {
+                            ForEach(dirs) { directory in
+                                DeckLibraryLink(route: DeckLibraryRoute.folder(title: directory.name, path: directory.path),
+                                                showsDisclosure: true) {
+                                    HStack(spacing: 12) {
+                                        if let art = directory.art {
+                                            DeckLibraryArtwork(deck: deck, path: art, points: 44, pixels: 96)
+                                        } else {
+                                            Image(systemName: "folder.fill")
+                                                .font(.title3)
+                                                .foregroundStyle(deckAccent)
+                                                .frame(width: 44, height: 44)
+                                                .background(.fill.tertiary, in: .rect(cornerRadius: 8))
+                                        }
+                                        Text(directory.name)
+                                            .font(.body.weight(.medium))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(2)
+                                    }
+                                    .accessibilityElement(children: .combine)
+                                }
+                            }
+                        }
+                    }
+                    if !matchingTracks.isEmpty {
+                        Section("Songs") {
+                            DeckTrackRows(deck: deck, tracks: matchingTracks, library: library)
+                        }
+                    }
+                    if dirs.isEmpty, matchingTracks.isEmpty, !query.isEmpty {
+                        ContentUnavailableView.search(text: query)
+                    }
+                } else if let error { Text(error) }
+                else { ProgressView() }
+            }
+            .listRowBackground(Color.rowBackgroundBase)
+        }
+        .basePalette()
+        .scrollDismissesKeyboard(.interactively)
+        .deckBrowsePlayHeader(title, summary: DeckLibrary.durationSummary(for: tracks), deck: deck, tracks: tracks) {
+            if let folder, (folder.dirs?.isEmpty == false || !tracks.isEmpty) {
+                DeckBrowseSearch(text: $search, prompt: "Search folder")
+            }
+        }
+        .modifier(DeckLibrarySettingsButton())
         .task {
             guard let client = deck.client else { return }
             do { folder = try await client.folder(path) }
@@ -370,22 +1783,33 @@ private struct DeckPlaylistsView: View {
     let library: DeckLibrary
     @State private var playlists: [DeckPlaylists.Playlist]?
     @State private var error: String?
+    @Binding var search: String
 
     var body: some View {
         List {
-            if let playlists {
-                ForEach(playlists) { playlist in
-                    NavigationLink {
-                        DeckPlaylistTracks(deck: deck, library: library, playlist: playlist)
-                    } label: {
-                        DeckRow(title: playlist.name, subtitle: "\(playlist.count) tracks", icon: "music.note.list")
+            Group {
+                if let playlists {
+                    let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let matches = playlists.filter { query.isEmpty || $0.name.localizedStandardContains(query) }
+                    ForEach(matches) { playlist in
+                        DeckLibraryLink(route: DeckLibraryRoute.playlist(id: playlist.id, name: playlist.name),
+                                        showsDisclosure: true) {
+                            DeckRow(title: playlist.name, subtitle: "\(playlist.count) tracks", icon: "music.note.list")
+                        }
                     }
-                }
-                if playlists.isEmpty { Text("No playlists on the Q2") }
-            } else if let error { Text(error) }
-            else { ProgressView() }
+                    if playlists.isEmpty { Text("No playlists on the Q2") }
+                    else if matches.isEmpty { ContentUnavailableView.search(text: query) }
+                } else if let error { Text(error) }
+                else { ProgressView() }
+            }
+            .listRowBackground(Color.rowBackgroundBase)
         }
-        .navigationTitle("Playlists")
+        .basePalette()
+        .scrollDismissesKeyboard(.interactively)
+        .deckBrowseHeader("Playlists") {
+            DeckBrowseSearch(text: $search, prompt: "Search playlists")
+        }
+        .modifier(DeckLibrarySettingsButton())
         .task {
             guard let client = deck.client else { return }
             do { playlists = try await client.playlists().playlists ?? [] }
@@ -397,20 +1821,46 @@ private struct DeckPlaylistsView: View {
 private struct DeckPlaylistTracks: View {
     let deck: DeckSession
     let library: DeckLibrary
-    let playlist: DeckPlaylists.Playlist
+    let id: String
+    let name: String
+    @Binding var search: String
     @State private var tracks: [DeckLibrary.Track]?
     @State private var error: String?
 
     var body: some View {
-        List {
-            if let tracks { DeckTrackRows(deck: deck, tracks: tracks) }
-            else if let error { Text(error) }
-            else { ProgressView() }
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = (tracks ?? []).filter {
+            query.isEmpty || $0.t.localizedStandardContains(query) || $0.a.localizedStandardContains(query)
         }
-        .navigationTitle(playlist.name)
+        List {
+            Group {
+                if let tracks {
+                    if tracks.isEmpty {
+                        ContentUnavailableView("Nothing to Play", systemImage: "music.note.list",
+                                               description: Text("None of this playlist's songs are in the library."))
+                    } else if matches.isEmpty {
+                        ContentUnavailableView.search(text: query)
+                    } else {
+                        Section("Songs") {
+                            DeckTrackRows(deck: deck, tracks: matches, library: library)
+                        }
+                    }
+                } else if let error { Text(error) }
+                else { ProgressView() }
+            }
+            .listRowBackground(Color.rowBackgroundBase)
+        }
+        .basePalette()
+        .scrollDismissesKeyboard(.interactively)
+        .deckBrowsePlayHeader(name, summary: DeckLibrary.durationSummary(for: tracks ?? []), deck: deck, tracks: tracks ?? []) {
+            if let tracks, !tracks.isEmpty {
+                DeckBrowseSearch(text: $search, prompt: "Search songs")
+            }
+        }
+        .modifier(DeckLibrarySettingsButton())
         .task {
             guard let client = deck.client else { return }
-            do { tracks = resolvedTracks(try await client.playlist(playlist.id), in: library) }
+            do { tracks = resolvedTracks(try await client.playlist(id), in: library) }
             catch is CancellationError {} catch { self.error = error.localizedDescription }
         }
     }
@@ -424,16 +1874,294 @@ private func resolvedTracks(_ ids: [String], in library: DeckLibrary) -> [DeckLi
 private struct DeckTrackRows: View {
     let deck: DeckSession
     let tracks: [DeckLibrary.Track]
+    let library: DeckLibrary
+    var album: DeckLibrary.Album? = nil
+    var indices: [Int]? = nil
+    @Environment(\.deckAccent) private var deckAccent
 
     var body: some View {
-        ForEach(tracks.indices, id: \.self) { index in
-            Button {
-                Task { await deck.send(DeckCommand(op: "play", tracks: tracks.map(\.id), start: index)) }
-            } label: {
-                DeckRow(title: tracks[index].t, subtitle: tracks[index].a, icon: "music.note")
+        ForEach(indices ?? Array(tracks.indices), id: \.self) { index in
+            let track = tracks[index]
+            let albumID = library.albums.indices.contains(track.al) ? library.albums[track.al].id : nil
+            let artistID = library.artistID(forAlbumIndex: track.al)
+            if let album {
+                HStack(spacing: 8) {
+                    playRow(track, at: index, albumID: albumID, artistID: artistID) {
+                        albumRow(track, number: track.n > 0 ? track.n : index + 1, albumArtist: album.artist)
+                    }
+                    .buttonStyle(.plain)
+                    DeckQueueInsertMenu(deck: deck, tracks: [track.id],
+                                        title: "More for \(track.t)", playTrack: true,
+                                        albumID: nil, artistID: artistID)
+                        .buttonStyle(.borderless)
+                        .font(.footnote.weight(.semibold))
+                        .tint(.secondary)
+                }
+            } else {
+                playRow(track, at: index, albumID: albumID, artistID: artistID) {
+                    DeckSongRow(deck: deck, track: track, library: library)
+                }
             }
-            .disabled(!deck.online)
         }
+    }
+
+    private func playRow<Label: View>(_ track: DeckLibrary.Track, at index: Int,
+                                      albumID: String?, artistID: String?,
+                                      @ViewBuilder label: () -> Label) -> some View {
+        Button {
+            Task {
+                if let album {
+                    await deck.playAlbum(album, tracks: tracks, startingAt: index)
+                } else {
+                    await deck.playSongs(tracks, startingAt: index)
+                }
+            }
+        } label: {
+            label().contentShape(Rectangle())
+        }
+        .disabled(!deck.canPlay(track))
+        .deckQueueActions(deck: deck, tracks: [track.id], albumID: album == nil ? albumID : nil, artistID: artistID)
+    }
+
+    private func albumRow(_ track: DeckLibrary.Track, number: Int, albumArtist: String) -> some View {
+        let current = deck.track?.id == track.id
+        let seconds = (track.ms ?? 0) / 1000
+        return HStack(spacing: 12) {
+            Group {
+                if current { Image(systemName: "speaker.wave.2.fill") }
+                else { Text("\(number)") }
+            }
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(current ? deckAccent : Color.secondary)
+            .frame(minWidth: 24, alignment: .leading)
+            .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(track.t)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.primary)
+                if !track.a.isEmpty, track.a != albumArtist {
+                    Text(track.a).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 4)
+            if seconds > 0 {
+                Text("\(seconds / 60):\(String(format: "%02d", seconds % 60))")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(current ? .isSelected : [])
+    }
+}
+
+private extension View {
+    func deckQueueActions(deck: DeckSession, tracks: [String], albumID: String? = nil, artistID: String? = nil) -> some View {
+        modifier(DeckQueueActions(deck: deck, tracks: tracks, albumID: albumID, artistID: artistID))
+    }
+}
+
+private struct DeckQueueActions: ViewModifier {
+    let deck: DeckSession
+    let tracks: [String]
+    var albumID: String? = nil
+    var artistID: String? = nil
+    @Environment(\.deckNavigation) private var deckNavigation
+    @State private var sending = false
+    @State private var error: String?
+
+    func body(content: Content) -> some View {
+        content
+            .contextMenu {
+                if !tracks.isEmpty {
+                    Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") { insert("next") }
+                        .disabled(!deck.online || sending)
+                    Button("Add to Queue", systemImage: "text.badge.plus") { insert("end") }
+                        .disabled(!deck.online || sending)
+                }
+                if let deckNavigation, (albumID != nil || artistID != nil) {
+                    Divider()
+                    if let albumID {
+                        Button("Go to Album", systemImage: "square.stack") { deckNavigation.path.append(.album(albumID)) }
+                    }
+                    if let artistID {
+                        Button("Go to Artist", systemImage: "person") { deckNavigation.path.append(.artist(artistID)) }
+                    }
+                }
+            }
+            .alert("Queue", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+                Button("OK") { error = nil }
+            } message: { Text(error ?? "") }
+    }
+
+    private func insert(_ destination: String) {
+        sendDeckQueueInsertion(deck: deck, tracks: tracks, destination: destination, sending: $sending, error: $error)
+    }
+}
+
+private struct DeckQueueInsertMenu: View {
+    let deck: DeckSession
+    let tracks: [String]
+    var title = "Queue Options"
+    var playTrack = false
+    var albumID: String? = nil
+    var artistID: String? = nil
+    @Environment(\.deckNavigation) private var deckNavigation
+    @State private var sending = false
+    @State private var error: String?
+
+    var body: some View {
+        Menu {
+            if playTrack {
+                Button("Play", systemImage: "play.fill") {
+                    Task { await deck.send(DeckCommand(op: "play", tracks: tracks)) }
+                }
+            }
+            Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") { insert("next") }
+            Button("Add to Queue", systemImage: "text.badge.plus") { insert("end") }
+            if let deckNavigation, (albumID != nil || artistID != nil) {
+                Divider()
+                if let albumID {
+                    Button("Go to Album", systemImage: "square.stack") { deckNavigation.path.append(.album(albumID)) }
+                }
+                if let artistID {
+                    Button("Go to Artist", systemImage: "person") { deckNavigation.path.append(.artist(artistID)) }
+                }
+            }
+        } label: {
+            Label(title, systemImage: "ellipsis")
+                .labelStyle(.iconOnly)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .disabled(!deck.online || sending)
+        .alert("Queue", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+            Button("OK") { error = nil }
+        } message: { Text(error ?? "") }
+    }
+
+    private func insert(_ destination: String) {
+        sendDeckQueueInsertion(deck: deck, tracks: tracks, destination: destination, sending: $sending, error: $error)
+    }
+}
+
+private struct DeckPlayButtons: View {
+    let deck: DeckSession
+    let tracks: [DeckLibrary.Track]
+    var playDisabled: Bool? = nil
+    var showsQueueMenu = false
+    var onPlay: (() async -> Void)? = nil
+    @Environment(\.deckAccent) private var deckAccent
+
+    var body: some View {
+        HStack(spacing: 8) {
+            action("Play", icon: "play.fill", tint: deckAccent.opacity(0.35)) {
+                if let onPlay {
+                    await onPlay()
+                } else {
+                    await deck.playSongs(tracks)
+                }
+            }
+            .disabled(playDisabled ?? (!deck.online || tracks.isEmpty))
+            if !deck.syncLink.connected {
+                action("Shuffle", icon: "shuffle") {
+                    let ids = tracks.map(\.id).shuffled()
+                    await deck.send(DeckCommand(op: "play", tracks: Array(ids.prefix(DeckSession.queueLimit)), start: 0))
+                }
+                .disabled(!deck.online || tracks.isEmpty)
+                if showsQueueMenu {
+                    DeckQueueInsertMenu(deck: deck, tracks: tracks.map(\.id))
+                        .buttonStyle(.plain)
+                        .frame(width: 44, height: 44)
+                        .glassEffect(.regular, in: .circle)
+                        .disabled(!deck.online || tracks.isEmpty)
+                }
+            }
+        }
+        .foregroundStyle(.primary)
+    }
+
+    private func action(_ title: String, icon: String, tint: Color? = nil, operation: @escaping () async -> Void) -> some View {
+        Button {
+            Task { await operation() }
+        } label: {
+            Label(title, systemImage: icon)
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .buttonStyle(.glassCapsule(tint: tint))
+    }
+}
+
+private struct DeckLetterIndex<ID: Hashable>: View {
+    let entries: [(letter: String, id: ID)]
+    let select: (ID) -> Void
+    @Environment(\.deckAccent) private var deckAccent
+    @State private var activeLetter: String?
+
+    static func entries<Element>(for items: [Element], keyAndID: (Element) -> (String, ID)) -> [(letter: String, id: ID)] {
+        var seen = Set<String>()
+        var result: [(String, ID)] = []
+        for item in items {
+            let (letter, id) = keyAndID(item)
+            if seen.insert(letter).inserted {
+                result.append((letter, id))
+            }
+        }
+        return result
+    }
+
+    var body: some View {
+        if entries.count >= 4 {
+            GeometryReader { proxy in
+                if proxy.size.height >= 220 {
+                    let rowHeight = max(12, min(17, (proxy.size.height - 12) / CGFloat(entries.count)))
+                    VStack(spacing: 0) {
+                        ForEach(entries, id: \.letter) { entry in
+                            Text(entry.letter)
+                                .font(.caption2.weight(activeLetter == entry.letter ? .bold : .semibold))
+                                .foregroundStyle(activeLetter == entry.letter ? deckAccent : .secondary)
+                                .frame(width: 22, height: rowHeight)
+                        }
+                    }
+                    .padding(.vertical, 6)
+                    .background(activeLetter != nil ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(.clear), in: .capsule)
+                    .contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            let step = max(1, rowHeight * CGFloat(entries.count))
+                            let y = max(0, min(step - 1, value.location.y - 6))
+                            let index = min(entries.count - 1, max(0, Int(y / rowHeight)))
+                            let entry = entries[index]
+                            if activeLetter != entry.letter {
+                                activeLetter = entry.letter
+                                select(entry.id)
+                            }
+                        }
+                        .onEnded { _ in activeLetter = nil })
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+                }
+            }
+            .frame(width: 26)
+            .frame(maxHeight: 460)
+            .padding(.trailing, 2)
+            .sensoryFeedback(.selection, trigger: activeLetter)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+@MainActor private func sendDeckQueueInsertion(deck: DeckSession, tracks: [String], destination: String,
+                                               sending: Binding<Bool>, error message: Binding<String?>) {
+    guard !sending.wrappedValue, deck.online, let client = deck.client else { return }
+    sending.wrappedValue = true
+    Task {
+        defer { sending.wrappedValue = false }
+        do {
+            try await client.command(DeckCommand(op: "insert", tracks: Array(tracks.prefix(5_000)), destination: destination))
+        } catch is CancellationError {
+        } catch { message.wrappedValue = error.localizedDescription }
     }
 }
 
@@ -448,6 +2176,6 @@ struct DeckRow: View {
                 Text(title).font(.body.weight(.medium)).foregroundStyle(.primary)
                 if !subtitle.isEmpty { Text(subtitle).font(.subheadline).foregroundStyle(.secondary) }
             }
-        } icon: { Image(systemName: icon).foregroundStyle(Color.accentColor) }
+        } icon: { Image(systemName: icon).foregroundStyle(.secondary) }
     }
 }

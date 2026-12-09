@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import CryptoKit
 import Foundation
 import Security
 
@@ -7,7 +8,40 @@ struct DeckTrack: Decodable, Identifiable {
     let title: String
     let artist: String
     let album: String
+    let albumId: String?
+    let artistId: String?
     let art: String?
+    let format: DeckAudioFormat?
+}
+
+struct DeckAudioFormat: Decodable {
+    let codec: String?
+    let sampleRate: Int?
+    let bits: Int?
+    let kbps: Int?
+
+    var description: String {
+        var details = [codec?.uppercased()].compactMap { $0 }
+        if let bits, bits > 0 { details.append("\(bits)-bit") }
+        if let sampleRate, sampleRate > 0 {
+            details.append("\((Double(sampleRate) / 1000).formatted()) kHz")
+        }
+        if let kbps, kbps > 0 { details.append("\(kbps) kbps") }
+        return details.joined(separator: " · ")
+    }
+}
+
+struct DeckModes: Decodable {
+    let shuffle: Int
+    let repeatMode: Int
+
+    enum CodingKeys: String, CodingKey { case shuffle, repeatMode = "repeat" }
+}
+
+struct DeckQueueState: Decodable, Equatable {
+    let hash: String
+    let pos: Int?
+    let upNext: [Int]?
 }
 
 struct DeckPlayback: Decodable {
@@ -16,13 +50,25 @@ struct DeckPlayback: Decodable {
     let lenMs: Int
 }
 
+struct DeckVolume: Decodable {
+    let level: Int
+    let max: Int
+}
+
 struct DeckState: Decodable {
-    enum CodingKeys: String, CodingKey { case connected, playback, track, output }
+    enum CodingKeys: String, CodingKey { case connected, playback, track, output, volume, modes, heart, queue, accent }
     let connected: Bool?
     let playback: DeckPlayback?
     let track: DeckTrack?
     let includesTrack: Bool
     let output: String?
+    let volume: DeckVolume?
+    let includesVolume: Bool
+    let modes: DeckModes?
+    let heart: Bool?
+    let queue: DeckQueueState?
+    let accent: String?
+    let includesAccent: Bool
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -31,6 +77,13 @@ struct DeckState: Decodable {
         track = try c.decodeIfPresent(DeckTrack.self, forKey: .track)
         includesTrack = c.contains(.track)
         output = try c.decodeIfPresent(String.self, forKey: .output)
+        volume = try c.decodeIfPresent(DeckVolume.self, forKey: .volume)
+        includesVolume = c.contains(.volume)
+        modes = try c.decodeIfPresent(DeckModes.self, forKey: .modes)
+        heart = try c.decodeIfPresent(Bool.self, forKey: .heart)
+        queue = try c.decodeIfPresent(DeckQueueState.self, forKey: .queue)
+        accent = try c.decodeIfPresent(String.self, forKey: .accent)
+        includesAccent = c.contains(.accent)
     }
 }
 
@@ -44,21 +97,57 @@ struct DeckLyrics: Decodable {
 }
 
 struct DeckQueue: Decodable {
-    struct Item: Decodable, Identifiable {
+    struct Item: Decodable, Identifiable, Equatable {
+        enum CodingKeys: String, CodingKey { case i, trackID = "id", title, artist, album, ms, art }
         let i: Int
+        let trackID: String?
         let title: String
         let artist: String
+        let album: String?
+        let ms: Int?
+        let art: String?
         var id: Int { i }
     }
     let pos: Int
     let items: [Item]
+    let hash: String?
+}
+
+struct DeckLibraryStatus: Decodable, Equatable {
+    let state: String
+    let scanned: Int?
+    let total: Int?
+    let etag: String?
+}
+
+struct DeckInfo: Decodable {
+    let name: String
+    let screen: Bool?
+    let library: DeckLibraryStatus?
 }
 
 struct DeckLibrary: Decodable {
+    enum AlbumSort: String, CaseIterable { case artist, title, year }
+    enum SongSort: String, CaseIterable {
+        case title, artist, album, recentlyAdded = "Recently Added"
+    }
+
     struct Album: Decodable, Identifiable {
         let id: String
         let title: String
         let artist: String
+        let art: Bool?
+        let year: Int?
+        let genre: String?
+
+        var artworkPath: String? { art == false ? nil : "/api/art/album/\(id)" }
+    }
+    struct Artist: Identifiable {
+        let id: String
+        let name: String
+        var albumIndices: [Int]
+
+        var albumCount: String { albumIndices.count == 1 ? "1 album" : "\(albumIndices.count) albums" }
     }
     struct Track: Decodable, Identifiable {
         let id: String
@@ -67,15 +156,205 @@ struct DeckLibrary: Decodable {
         let al: Int
         let n: Int
         let d: Int
+        let ms: Int?
+        let p: String?
+
+        var cardPath: String? {
+            guard let p, !p.isEmpty, !p.hasPrefix("/"),
+                  !p.split(separator: "/").contains("..") else { return nil }
+            return "/mnt/mmc/" + p
+        }
+    }
+    struct Genre: Identifiable {
+        let id: String
+        let name: String
+        var albums: [Int] = []
+        var songCount = 0
     }
     let albums: [Album]
     let tracks: [Track]
+    let artists: [Artist]
+    let genres: [Genre]
+    let albumOrder: [AlbumSort: [Int]]
+    let songOrder: [SongSort: [Int]]
+
+    private enum CodingKeys: String, CodingKey { case albums, tracks }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let albums = try values.decode([Album].self, forKey: .albums)
+        let tracks = try values.decode([Track].self, forKey: .tracks)
+        self.albums = albums
+        self.tracks = tracks
+        artists = Self.groupArtists(albums)
+        let byAlbum = Dictionary(grouping: tracks.indices, by: { tracks[$0].al })
+        let albumOrder = Self.sortAlbums(albums)
+        self.albumOrder = albumOrder
+        let unfiled = tracks.indices.filter { !albums.indices.contains(tracks[$0].al) }
+        let trackArtists = tracks.map { Self.sortKey($0.a) }
+        songOrder = [
+            .title: tracks.indices.sorted { Self.compare(tracks[$0].t, tracks[$1].t, fallback: $0 < $1) },
+            .artist: tracks.indices.sorted { lhs, rhs in
+                let artist = trackArtists[lhs].localizedStandardCompare(trackArtists[rhs])
+                if artist != .orderedSame { return artist == .orderedAscending }
+                return Self.compare(tracks[lhs].t, tracks[rhs].t, fallback: lhs < rhs)
+            },
+            .album: albumOrder[.title, default: []].flatMap { byAlbum[$0, default: []] } + unfiled
+        ]
+        var genres: [String: Genre] = [:]
+        for index in albumOrder[.artist, default: []] {
+            guard let name = albums[index].genre?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !name.isEmpty else { continue }
+            let key = name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+            genres[key, default: Genre(id: key, name: name)].albums.append(index)
+            genres[key, default: Genre(id: key, name: name)].songCount += byAlbum[index]?.count ?? 0
+        }
+        self.genres = genres.values.sorted { Self.compare($0.name, $1.name, fallback: $0.id < $1.id) }
+    }
+
+    private static func sortAlbums(_ albums: [Album]) -> [AlbumSort: [Int]] {
+        let titles = albums.map { sortKey($0.title) }
+        let artists = albums.map { sortKey($0.artist) }
+        return Dictionary(uniqueKeysWithValues: AlbumSort.allCases.map { order in
+            let indices = albums.indices.sorted { lhs, rhs in
+                let yearA = albums[lhs].year ?? 0, yearB = albums[rhs].year ?? 0
+                let title = titles[lhs].localizedStandardCompare(titles[rhs])
+                let artist = artists[lhs].localizedStandardCompare(artists[rhs])
+                if order == .year, yearA != yearB { return yearA > yearB }
+                if order == .title, title != .orderedSame { return title == .orderedAscending }
+                if artist != .orderedSame { return artist == .orderedAscending }
+                if order == .artist, yearA != yearB { return yearA < yearB }
+                return title == .orderedSame ? lhs < rhs : title == .orderedAscending
+            }
+            return (order, indices)
+        })
+    }
+
+    func sortedSongs(by sort: SongSort, recentIDs: [String], onlyRecent: Bool = false) -> [Track] {
+        let sorted = songOrder[sort == .recentlyAdded ? .title : sort, default: []].map { tracks[$0] }
+        guard onlyRecent || sort == .recentlyAdded else { return sorted }
+        let ids = Set(recentIDs)
+        if sort != .recentlyAdded { return sorted.filter { ids.contains($0.id) } }
+
+        let byID = Dictionary(tracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let recent = recentIDs.compactMap { byID[$0] }
+        return onlyRecent ? recent : recent + sorted.filter { !ids.contains($0.id) }
+    }
+
+    func artistID(forAlbumIndex index: Int) -> String? {
+        guard albums.indices.contains(index) else { return nil }
+        return artists.first { $0.albumIndices.contains(index) }?.id
+    }
+
+    func artist(matching identifier: String) -> Artist? {
+        if let exact = artists.first(where: { $0.id == identifier }) { return exact }
+        let key = Self.artistKey(identifier)
+        if let byName = artists.first(where: { $0.id == key || Self.artistKey($0.name) == key }) { return byName }
+        if let first = Self.artistParts(identifier).first.map(Self.artistKey),
+           let primary = artists.first(where: { $0.id == first }) { return primary }
+        return nil
+    }
+
+    func tracks(forArtist artist: Artist) -> [Track] {
+        let albumSet = Set(artist.albumIndices)
+        let byAlbum = Dictionary(grouping: tracks.filter { albumSet.contains($0.al) }, by: \.al)
+        return artist.albumIndices.flatMap { byAlbum[$0, default: []] }
+    }
+
+    static func letterGroup(for title: String, ignoreLeadingThe: Bool = true) -> String {
+        let trimmed = ignoreLeadingThe ? sortKey(title) : title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let scalar = trimmed.unicodeScalars.first, CharacterSet.letters.contains(scalar) else { return "#" }
+        return String(scalar).uppercased()
+    }
+
+    static func durationSummary(for tracks: [Track]) -> String {
+        let count = tracks.count == 1 ? "1 song" : "\(tracks.count) songs"
+        let seconds = tracks.reduce(0) { $0 + max(0, $1.ms ?? 0) } / 1000
+        guard seconds > 0 else { return count }
+        let duration = Duration.seconds(seconds).formatted(
+            .units(allowed: [.hours, .minutes, .seconds], width: .abbreviated, maximumUnitCount: 2)
+        )
+        return "\(count) · \(duration)"
+    }
+
+    private static func sortKey(_ name: String) -> String {
+        let key = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return key.hasPrefix("the ") ? String(key.dropFirst(4)) : key
+    }
+
+    private static func compare(_ lhs: String, _ rhs: String, fallback: Bool) -> Bool {
+        let order = sortKey(lhs).localizedStandardCompare(sortKey(rhs))
+        return order == .orderedSame ? fallback : order == .orderedAscending
+    }
+
+    private static let spacedInitials = try! NSRegularExpression(pattern: #"(\p{L})\.\s*(?=\p{L}\.)"#)
+
+    static func artistKey(_ name: String) -> String {
+        let compact = spacedInitials.stringByReplacingMatches(in: name, range: NSRange(name.startIndex..., in: name), withTemplate: "$1")
+        return compact.replacingOccurrences(of: ".", with: "")
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
+    }
+
+    private static func artistParts(_ credit: String) -> [String] {
+        var seen = Set<String>()
+        return credit.split(separator: ",").compactMap { part in
+            let name = part.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            guard !name.isEmpty, seen.insert(artistKey(name)).inserted else { return nil }
+            return name
+        }
+    }
+
+    static func artistDisplayName(_ credit: String) -> String {
+        artistParts(credit).joined(separator: ", ")
+    }
+
+    private static func groupArtists(_ albums: [Album]) -> [Artist] {
+        let credits = Dictionary(uniqueKeysWithValues: Set(albums.map(\.artist)).map { ($0, artistParts($0)) })
+        let knownNames = Set(credits.values.map { artistKey($0.joined(separator: ", ")) })
+        let compilation = artistKey("Various Artists")
+        var groups: [String: Artist] = [:]
+        var seenAlbums: [String: Set<String>] = [:]
+        for (index, album) in albums.enumerated() {
+            let parts = credits[album.artist] ?? []
+            let name = parts.joined(separator: ", ")
+            var groupName = name
+            // A long credit can extend a known album artist. Keep short comma names intact
+            // and keep the original credit on each album.
+            if parts.count >= 3 || parts.dropFirst().contains(where: { artistKey($0) == compilation }) {
+                for count in (1..<parts.count).reversed() {
+                    let prefix = parts.prefix(count).joined(separator: ", ")
+                    if knownNames.contains(artistKey(prefix)) {
+                        groupName = prefix
+                        break
+                    }
+                }
+            }
+            let key = artistKey(groupName)
+            guard seenAlbums[key, default: []].insert(album.id).inserted else { continue }
+            groups[key, default: Artist(id: key, name: groupName.isEmpty ? "Unknown Artist" : groupName, albumIndices: [])]
+                .albumIndices.append(index)
+        }
+        return groups.values.map { group in
+            let sorted = group.albumIndices.sorted { lhs, rhs in
+                let a = albums[lhs], b = albums[rhs]
+                let yearA = a.year ?? 0, yearB = b.year ?? 0
+                if yearA != yearB { return yearA > yearB }
+                let order = a.title.localizedStandardCompare(b.title)
+                return order == .orderedSame ? lhs < rhs : order == .orderedAscending
+            }
+            return Artist(id: group.id, name: group.name, albumIndices: sorted)
+        }.sorted { lhs, rhs in
+            let order = lhs.name.localizedStandardCompare(rhs.name)
+            return order == .orderedSame ? lhs.id < rhs.id : order == .orderedAscending
+        }
+    }
 }
 
 struct DeckFolder: Decodable {
     struct Directory: Decodable, Identifiable {
         let name: String
         let path: String
+        let art: String?
         var id: String { path }
     }
     let dirs: [Directory]?
@@ -113,14 +392,29 @@ struct DeckMixMenu: Decodable {
     }
     let today: Choice?
     let recent: [Choice]?
+    let listenbrainz: Bool?
 }
 
 struct DeckCommand: Encodable {
     let op: String
     var ms: Int? = nil
+    var level: Int? = nil
     var index: Int? = nil
     var tracks: [String]? = nil
     var start: Int? = nil
+    var mode: Int? = nil
+    var on: Bool? = nil
+    var destination: String? = nil
+    var name: String? = nil
+    var action: String? = nil
+    var ticks: Int? = nil
+    var phase: String? = nil
+    var x: Int? = nil
+    var y: Int? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case op, ms, level, index, tracks, start, mode, on, destination = "where", name, action, ticks, phase, x, y
+    }
 }
 
 enum DeckError: LocalizedError {
@@ -211,13 +505,41 @@ struct DeckClient: Sendable {
     }
 
     func verify() async throws {
-        struct Info: Decodable { let name: String }
-        let info: Info = try await read("api/info")
-        guard info.name == "Deck" else { throw DeckError.invalid }
+        guard try await info().name == "Deck" else { throw DeckError.invalid }
+    }
+
+    func info() async throws -> DeckInfo { try await read("api/info") }
+
+    func hasEQStudio() async throws -> Bool {
+        struct Reply: Decodable { let installed: Bool }
+        do {
+            let reply: Reply = try await read("api/eq")
+            return reply.installed
+        } catch DeckError.missing {
+            return false
+        }
     }
 
     @MainActor func monitor(_ receive: (DeckState, Bool) -> Void) async throws {
-        let (bytes, response) = try await Self.session.bytes(for: request("api/events", timeout: 35))
+        try await readEvents(timeout: 35) { state, full in
+            receive(state, full)
+            return true
+        }
+    }
+
+    @MainActor func playbackSnapshot() async throws -> DeckState {
+        var snapshot: DeckState?
+        try await readEvents(timeout: 5) { state, full in
+            if full { snapshot = state }
+            return !full
+        }
+        guard let snapshot else { throw DeckError.invalid }
+        return snapshot
+    }
+
+    @MainActor private func readEvents(timeout: TimeInterval, _ receive: (DeckState, Bool) -> Bool) async throws {
+        let (bytes, response) = try await Self.session.bytes(for: request("api/events", timeout: timeout))
+        defer { bytes.task.cancel() }
         _ = try Self.checked(response)
         var event = ""
         var data: [String] = []
@@ -235,7 +557,7 @@ struct DeckClient: Sendable {
             if line.isEmpty {
                 if event == "state" || event == "patch", !data.isEmpty {
                     let state = try JSONDecoder().decode(DeckState.self, from: Data(data.joined(separator: "\n").utf8))
-                    receive(state, event == "state")
+                    if !receive(state, event == "state") { return }
                 }
                 event = ""
                 data.removeAll(keepingCapacity: true)
@@ -257,7 +579,25 @@ struct DeckClient: Sendable {
 
     func lyrics(for id: String) async throws -> DeckLyrics { try await read("api/lyrics/\(id)") }
     func queue() async throws -> DeckQueue { try await read("api/queue") }
-    func library() async throws -> DeckLibrary { try await read("api/library", timeout: 45) }
+    func library() async throws -> DeckLibrary { try await downloadLibrary().library }
+
+    func downloadLibrary() async throws -> (library: DeckLibrary, data: Data) {
+        let (data, response) = try await Self.session.data(for: request("api/library", timeout: 45))
+        _ = try Self.checked(response, data: data)
+        return (try JSONDecoder().decode(DeckLibrary.self, from: data), data)
+    }
+
+    func rescanLibrary() async throws {
+        struct Reply: Decodable { let ok: Bool }
+        let reply: Reply = try await read("api/library/rescan", method: "POST")
+        guard reply.ok else { throw DeckError.refused("Deck couldn't rescan the card.") }
+    }
+
+    func screen() async throws -> URLSession.AsyncBytes {
+        let (bytes, response) = try await Self.session.bytes(for: request("api/screen", query: [.init(name: "fps", value: "15")], timeout: 25))
+        _ = try Self.checked(response)
+        return bytes
+    }
     func folder(_ path: String) async throws -> DeckFolder {
         try await read("api/folders", query: [.init(name: "path", value: path)])
     }
@@ -272,10 +612,17 @@ struct DeckClient: Sendable {
 
     func mixes() async throws -> DeckMixMenu { try await read("api/mixes") }
 
-    func mix(_ key: String, operation: String? = nil, ids: [Int]? = nil) async throws -> DeckMix {
-        struct Request: Encodable { let key: String; let op: String?; let ids: [Int]? }
+    func hasMixtape() async throws -> Bool {
+        let (_, response) = try await Self.session.data(for: request("api/mixes", method: "HEAD"))
+        if (response as? HTTPURLResponse)?.statusCode == 404 { return false }
+        _ = try Self.checked(response)
+        return true
+    }
+
+    func mix(_ key: String, track: String? = nil, operation: String? = nil, ids: [Int]? = nil) async throws -> DeckMix {
+        struct Request: Encodable { let key: String; let track: String?; let op: String?; let ids: [Int]? }
         return try await read("api/mix", method: "POST",
-                              json: JSONEncoder().encode(Request(key: key, op: operation, ids: ids)), timeout: 65)
+                              json: JSONEncoder().encode(Request(key: key, track: track, op: operation, ids: ids)), timeout: 65)
     }
 
     func save(_ mix: DeckMix) async throws -> String {
@@ -287,26 +634,158 @@ struct DeckClient: Sendable {
         return reply.said
     }
 
-    func artwork(_ path: String) async throws -> Data {
-        guard let route = URLComponents(string: path), route.scheme == nil, route.host == nil,
+    func artwork(_ path: String, size: Int = 384) async throws -> Data {
+        let normalized = path.contains("?") ? path.replacingOccurrences(of: "+", with: "%20") : path
+        guard let route = URLComponents(string: normalized), route.scheme == nil, route.host == nil,
               route.path.hasPrefix("/api/art/"), !route.path.split(separator: "/").contains("..") else {
             throw DeckError.invalid
         }
-        var request = request(String(route.path.dropFirst()))
-        request.url?.append(queryItems: (route.queryItems ?? []).filter { $0.name != "s" } + [.init(name: "s", value: "384")])
+        var items = (route.queryItems ?? []).filter { $0.name != "s" }
+        items.append(.init(name: "s", value: String(size)))
+        let request = request(String(route.path.dropFirst()), query: items, timeout: 25)
         let (data, response) = try await Self.session.data(for: request)
         _ = try Self.checked(response, data: data)
         return data
     }
 }
 
+enum DeckLibraryCache {
+    static let thumbnailSize = 96
+    private static let directory = URL.cachesDirectory.appending(path: "Deck Library", directoryHint: .isDirectory)
+
+    private static func identity(for link: Q2Link) -> String {
+        SHA256.hash(data: Data(link.key.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func file(for link: Q2Link) -> URL {
+        directory.appending(path: identity(for: link) + ".json", directoryHint: .notDirectory)
+    }
+
+    static func load(for link: Q2Link) async -> DeckLibrary? {
+        guard let data = try? Data(contentsOf: file(for: link), options: .mappedIfSafe) else { return nil }
+        return try? JSONDecoder().decode(DeckLibrary.self, from: data)
+    }
+
+    static func save(_ data: Data, for link: Q2Link) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try data.write(to: file(for: link), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    static func forget(_ link: Q2Link) {
+        try? FileManager.default.removeItem(at: file(for: link))
+        try? FileManager.default.removeItem(at: coverDirectory(for: link))
+        try? FileManager.default.removeItem(at: historyFile(for: link))
+    }
+
+    private struct SongHistory: Codable {
+        let known: Set<String>
+        let recent: [String]
+    }
+
+    private static let historyDirectory = URL.applicationSupportDirectory
+        .appending(path: "Deck Library History", directoryHint: .isDirectory)
+
+    private static func historyFile(for link: Q2Link) -> URL {
+        historyDirectory.appending(path: identity(for: link) + ".plist")
+    }
+
+    private static func songHistory(for link: Q2Link) -> SongHistory? {
+        guard let data = try? Data(contentsOf: historyFile(for: link)) else { return nil }
+        return try? PropertyListDecoder().decode(SongHistory.self, from: data)
+    }
+
+    static func recentlyAdded(for link: Q2Link) -> [String] {
+        songHistory(for: link)?.recent ?? []
+    }
+
+    @MainActor static func recordSongs(in library: DeckLibrary, previous: DeckLibrary?, for link: Q2Link) -> [String] {
+        let history = songHistory(for: link)
+        let ids = library.tracks.map(\.id)
+        let current = Set(ids)
+        let known = history?.known ?? previous.map { Set($0.tracks.map(\.id)) } ?? current
+        let added = ids.filter { !known.contains($0) }
+        let recent = added + (history?.recent ?? []).filter { current.contains($0) }
+        if history?.known != current {
+            do {
+                try FileManager.default.createDirectory(at: historyDirectory, withIntermediateDirectories: true)
+                let encoder = PropertyListEncoder()
+                encoder.outputFormat = .binary
+                try encoder.encode(SongHistory(known: current, recent: recent))
+                    .write(to: historyFile(for: link), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            } catch {}
+        }
+        return recent
+    }
+
+    private static let covers = URL.cachesDirectory.appending(path: "Deck Artwork", directoryHint: .isDirectory)
+    @MainActor private static var coverWrites = 0
+
+    private static func coverDirectory(for link: Q2Link) -> URL {
+        covers.appending(path: identity(for: link), directoryHint: .isDirectory)
+    }
+
+    private static func coverFile(_ path: String, size: Int, for link: Q2Link) -> URL {
+        let name = SHA256.hash(data: Data(path.utf8)).map { String(format: "%02x", $0) }.joined()
+        return coverDirectory(for: link).appending(path: "\(size)-\(name).jpg", directoryHint: .notDirectory)
+    }
+
+    static func cover(_ path: String, size: Int, for link: Q2Link, offline: Bool) -> Data? {
+        let file = coverFile(path, size: size, for: link)
+        if !offline {
+            guard let saved = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                  Date.now.timeIntervalSince(saved) < 7 * 24 * 60 * 60 else { return nil }
+        }
+        return try? Data(contentsOf: file)
+    }
+
+    static func hasThumbnail(_ path: String, for link: Q2Link) -> Bool {
+        FileManager.default.fileExists(atPath: coverFile(path, size: thumbnailSize, for: link).path)
+    }
+
+    @MainActor static func saveCover(_ data: Data, path: String, size: Int, for link: Q2Link) {
+        let directory = coverDirectory(for: link)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try data.write(to: coverFile(path, size: size, for: link), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            coverWrites += 1
+            if coverWrites == 64 {
+                coverWrites = 0
+                trimCovers(in: directory)
+            }
+        } catch { }
+    }
+
+    private static func trimCovers(in directory: URL) {
+        let manager = FileManager.default
+        let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey]
+        guard let files = try? manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys)) else { return }
+        let entries = files.compactMap { file -> (url: URL, size: Int, date: Date)? in
+            guard let values = try? file.resourceValues(forKeys: keys), let size = values.fileSize else { return nil }
+            return (file, size, values.contentModificationDate ?? .distantPast)
+        }
+        let limit = 32 * 1_024 * 1_024
+        var total = entries.reduce(0) { $0 + $1.size }
+        guard total > limit else { return }
+        for entry in entries.sorted(by: { $0.date < $1.date }) {
+            guard total > limit else { break }
+            if (try? manager.removeItem(at: entry.url)) != nil { total -= entry.size }
+        }
+    }
+}
+
 @MainActor enum DeckLinkStore {
     private static let address = "deck.base"
+    private static let disconnected = "deck.disconnected"
     private static let query: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
         kSecAttrService as String: "EQ Studio Deck",
         kSecAttrAccount as String: "q2"
     ]
+
+    static var isDisconnected: Bool {
+        get { UserDefaults.standard.bool(forKey: disconnected) }
+        set { UserDefaults.standard.set(newValue, forKey: disconnected) }
+    }
 
     static func load() -> Q2Link? {
         guard let text = UserDefaults.standard.string(forKey: address), let base = URL(string: text) else { return nil }
@@ -327,10 +806,12 @@ struct DeckClient: Sendable {
         }
         guard status == errSecSuccess else { throw DeckError.refused("Deck's sign-in couldn't be saved to Keychain.") }
         UserDefaults.standard.set(link.base.absoluteString, forKey: address)
+        isDisconnected = false
     }
 
     static func forget() {
         SecItemDelete(query as CFDictionary)
         UserDefaults.standard.removeObject(forKey: address)
+        UserDefaults.standard.removeObject(forKey: disconnected)
     }
 }

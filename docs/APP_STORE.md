@@ -1,15 +1,15 @@
 # App Store submission notes
 
-**Name:** EQ Studio for Q2 (the home screen shows "EQ Studio"; "EQ Studio" alone may be taken in the App Store)
-**Subtitle:** Shape your Q2's EQ live
+**Name:** Q2 Studio
+**Subtitle:** Playback & EQ for Q2
 **Category:** Music
 **Platforms:** iOS / iPadOS 26+
 **Bundle ID:** `me.suryajs.eqstudio` · **SKU:** `eqstudio`
 **Export compliance:** `ITSAppUsesNonExemptEncryption = NO` in Info.plist (HTTPS only, exempt)
 
 ## Positioning
-A native app for EQ Studio (github.com/DiamondBond/q2-eq-studio), the Q2 Pod app that edits the Shanling Q2's
-parametric EQ. Its EQ logic is EQ Studio's, ported with the permission of EQ Studio's and Q2 Theme Studio's
+Q2 Studio controls playback and edits the Shanling Q2's parametric EQ. It connects through Deck and
+EQ Studio (github.com/DiamondBond/q2-eq-studio). Its EQ logic is EQ Studio's, ported with the permission of EQ Studio's and Q2 Theme Studio's
 authors, who allow it on TestFlight and the App Store (GPL-3.0 with their exception). The icon is EQ Studio's own,
 used with permission. Not affiliated with Shanling: say so in the description and in review notes.
 
@@ -18,7 +18,7 @@ used with permission. Not affiliated with Shanling: say so in the description an
 > EQ (drag the dots or the curve), search Presets for any headphones and open one, and use Response to draw a
 > squig.link measurement and run AutoEQ. Only the Card tab and playing the EQ on the player need a Q2.
 >
-> EQ Studio for Q2 is a remote control for the Shanling Q2, a portable music player running the open-source Q2 Pod
+> Q2 Studio is a remote control for the Shanling Q2, a portable music player running the open-source Q2 Pod
 > firmware and its EQ Studio app (github.com/DiamondBond/q2-eq-studio). There is no account: the app pairs with the
 > player on the same network, or the user's own Tailscale, by scanning the QR code the Q2 shows on its own screen,
 > or with its PIN. A video of that flow with a real Q2 was sent in our reply to the review of build 1.

@@ -101,8 +101,25 @@ struct SendResult: Decodable, Sendable {
     let error: String?
 }
 
-struct Q2Client: Sendable {
+struct Q2Client: Equatable, Sendable {
+    enum Route: Equatable, Sendable { case standalone, deck }
+
     let link: Q2Link
+    let route: Route
+
+    init(link: Q2Link, route: Route = .standalone) {
+        self.link = link
+        self.route = route
+    }
+
+    private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest,
+                        completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+    }
 
     private static let session: URLSession = {
         let c = URLSessionConfiguration.ephemeral
@@ -110,7 +127,7 @@ struct Q2Client: Sendable {
         c.httpShouldSetCookies = false
         c.timeoutIntervalForRequest = 10
         c.waitsForConnectivity = false
-        return URLSession(configuration: c)
+        return URLSession(configuration: c, delegate: NoRedirects(), delegateQueue: nil)
     }()
 
     private static func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
@@ -149,16 +166,26 @@ struct Q2Client: Sendable {
 
     private func request(_ method: String, _ path: String, query: [URLQueryItem] = [], body: Data? = nil,
                          type: String? = nil, timeout: TimeInterval = 10) async throws -> (Data, HTTPURLResponse) {
-        var url = link.base.appending(path: path)
+        var url = link.base.appending(path: route == .deck ? "eq/\(path)" : path)
         if !query.isEmpty { url.append(queryItems: query) }
         var r = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         r.httpMethod = method
         r.setValue("1", forHTTPHeaderField: "X-Q2")
-        r.setValue("q2eq=\(link.key)", forHTTPHeaderField: "Cookie")
+        let cookie = route == .deck ? "q2deck" : "q2eq"
+        r.setValue("\(cookie)=\(link.key)", forHTTPHeaderField: "Cookie")
         if let type { r.setValue(type, forHTTPHeaderField: "Content-Type") }
         r.httpBody = body
-        let (data, http) = try await Q2Client.send(r)
-        if http.statusCode == 401 { throw Q2Error.signIn }
+        let data: Data
+        let http: HTTPURLResponse
+        do {
+            (data, http) = try await Q2Client.send(r)
+        } catch Q2Error.unreachable where route == .deck {
+            throw Q2Error.refused("Deck couldn't load EQ Studio's response. Check that Deck is running on the Q2 and try again.")
+        }
+        if http.statusCode == 401 {
+            if route == .deck { throw Q2Error.refused("Reconnect Deck to use EQ Studio.") }
+            throw Q2Error.signIn
+        }
         return (data, http)
     }
 
