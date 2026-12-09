@@ -64,6 +64,17 @@
 
 Tap the workspace name at the top to switch between **EQ Studio** and **Deck**. Choose the startup workspace in Settings.
 
+<p align="center">
+  <img src="docs/screenshots/deck.png" width="180" alt="Deck Now Playing: artwork, synced lyrics, lossless metadata, and transport controls">
+  <img src="docs/screenshots/up-next.png" width="180" alt="Up Next queue: live search and drag-and-drop track reordering">
+  <img src="docs/screenshots/mixes.png" width="268" alt="Mixes: Mixtape generators, start from library, and recent mixes">
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/deck-duo.png" width="420" alt="iPhone Duo adaptive split layout showing Library and Now Playing side by side">
+  <img src="docs/screenshots/deck-ipad.png" width="428" alt="iPad Pro adaptive split layout with album artwork grid and Now Playing">
+</p>
+
 - **Now Playing & Queue:** Open [Deck](https://github.com/DiamondBond/q2-deck) on the Q2 under Library → Apps and connect with its QR code or address and PIN (on Wi-Fi or Tailscale). View synchronized or static lyrics below the artwork (tap a timed line to seek), drag tracks to reorder **Up Next** when Repeat All is active, and open **Live Q2** to mirror the player's screen and click wheel with haptics.
 - **Library & Mixes:** Browse and search Songs, Albums, Artists, Genres, Folders, Playlists, and [Mixtape](https://github.com/DiamondBond/q2-mixtape) mixes across iPhone, iPhone Duo, and iPad layouts, with optional **Follow Q2 Accent** theming in Settings.
 - **SyncLink Bluetooth:** Pair over BLE (**Settings → Find Nearby Q2** or **Library → Deck Connection**) to control Q2 playback and browse your cached offline library when away from Wi-Fi.
