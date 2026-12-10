@@ -243,10 +243,11 @@ final class SyncLinkRemote: NSObject {
         return scheduleStatusRefresh(includeTrack: false)
     }
 
-    func skip(forward: Bool) {
-        guard connected else { return }
+    @discardableResult
+    func skip(forward: Bool) -> Task<Void, Never>? {
+        guard connected else { return nil }
         send(0x13, payload: SyncLinkMessage.number(1, forward ? 1 : 2))
-        scheduleStatusRefresh(includeTrack: true)
+        return scheduleStatusRefresh(includeTrack: true)
     }
 
     @discardableResult

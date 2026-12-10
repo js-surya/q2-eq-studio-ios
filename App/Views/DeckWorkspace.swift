@@ -252,25 +252,27 @@ private struct DeckBluetoothMiniPlayer: View {
             }
             .accessibilityLabel("Open Now Playing")
             .accessibilityValue(remote.trackTitle ?? "Q2 connected over SyncLink")
-            Button("Previous Track", systemImage: "backward.fill") { remote.skip(forward: false) }
+            HStack(spacing: 2) {
+                Button("Previous Track", systemImage: "backward.fill") { remote.skip(forward: false) }
+                    .labelStyle(.iconOnly)
+                    .font(.subheadline.weight(.semibold))
+                    .frame(width: 40, height: 44)
+                    .contentShape(Rectangle())
+                Button(remote.isPlaying ? "Pause" : "Play",
+                       systemImage: remote.isPlaying ? "pause.fill" : "play.fill") {
+                    remote.togglePlayback()
+                }
                 .labelStyle(.iconOnly)
                 .font(.subheadline.weight(.semibold))
-                .frame(width: 40, height: 44)
+                .frame(width: 42, height: 44)
                 .contentShape(Rectangle())
-            Button(remote.isPlaying ? "Pause" : "Play",
-                   systemImage: remote.isPlaying ? "pause.fill" : "play.fill") {
-                remote.togglePlayback()
+                Button("Next Track", systemImage: "forward.fill") { remote.skip(forward: true) }
+                    .labelStyle(.iconOnly)
+                    .font(.subheadline.weight(.semibold))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
-            .labelStyle(.iconOnly)
-            .font(.subheadline.weight(.semibold))
-            .frame(width: 40, height: 44)
-            .contentShape(Rectangle())
-            Button("Next Track", systemImage: "forward.fill") { remote.skip(forward: true) }
-                .labelStyle(.iconOnly)
-                .font(.subheadline.weight(.semibold))
-                .frame(width: 40, height: 44)
-                .contentShape(Rectangle())
-                .padding(.trailing, 4)
+            .padding(.trailing, 6)
         }
         .buttonStyle(.plain)
         .task(id: "\(deck.savedLink?.key ?? "")|\(remote.trackPath ?? "")") {

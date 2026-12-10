@@ -91,8 +91,8 @@ final class DeckLiveActivity {
             guard deck.syncLink.connected else { return }
             switch action {
             case .toggle: await deck.syncLink.togglePlayback()?.value
-            case .prev: deck.syncLink.skip(forward: false)
-            case .next: deck.syncLink.skip(forward: true)
+            case .prev: await deck.syncLink.skip(forward: false)?.value
+            case .next: await deck.syncLink.skip(forward: true)?.value
             case .disconnect, .favourite: break
             }
             return
