@@ -267,6 +267,49 @@ struct DeckLibrary: Decodable {
         return String(scalar).uppercased()
     }
 
+    func offlineFolder(at path: String) -> DeckFolder {
+        let prefix = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let needle = prefix.isEmpty ? "" : "\(prefix)/"
+        var dirs: [String: (name: String, art: String?)] = [:]
+        var files: [(name: String, id: String)] = []
+
+        for track in tracks {
+            guard let rawPath = track.p?.trimmingCharacters(in: CharacterSet(charactersIn: "/")),
+                  !rawPath.isEmpty else { continue }
+            let rest: Substring
+            if needle.isEmpty {
+                rest = Substring(rawPath)
+            } else if rawPath.hasPrefix(needle) {
+                rest = Substring(rawPath.dropFirst(needle.count))
+            } else {
+                continue
+            }
+            if let slash = rest.firstIndex(of: "/") {
+                let name = String(rest[..<slash])
+                let childPath = prefix.isEmpty ? name : "\(prefix)/\(name)"
+                let art = albums.indices.contains(track.al) ? albums[track.al].artworkPath : nil
+                if var existing = dirs[childPath] {
+                    if existing.art == nil, art != nil {
+                        existing.art = art
+                        dirs[childPath] = existing
+                    }
+                } else {
+                    dirs[childPath] = (name: name, art: art)
+                }
+            } else {
+                files.append((name: String(rest), id: track.id))
+            }
+        }
+
+        let sortedDirs = dirs.map { path, info in
+            DeckFolder.Directory(name: info.name, path: path, art: info.art)
+        }.sorted { Self.compare($0.name, $1.name, fallback: $0.path < $1.path) }
+        let sortedTracks = files
+            .sorted { Self.compare($0.name, $1.name, fallback: $0.id < $1.id) }
+            .map(\.id)
+        return DeckFolder(dirs: sortedDirs, tracks: sortedTracks)
+    }
+
     static func durationSummary(for tracks: [Track]) -> String {
         let count = tracks.count == 1 ? "1 song" : "\(tracks.count) songs"
         let seconds = tracks.reduce(0) { $0 + max(0, $1.ms ?? 0) } / 1000
@@ -356,9 +399,20 @@ struct DeckFolder: Decodable {
         let path: String
         let art: String?
         var id: String { path }
+
+        init(name: String, path: String, art: String?) {
+            self.name = name
+            self.path = path
+            self.art = art
+        }
     }
     let dirs: [Directory]?
     let tracks: [String]?
+
+    init(dirs: [Directory]?, tracks: [String]?) {
+        self.dirs = dirs
+        self.tracks = tracks
+    }
 }
 
 struct DeckPlaylists: Decodable {
@@ -456,6 +510,29 @@ struct DeckClient: Sendable {
         Q2Link.base(typed: text, port: 8030)
     }
 
+    enum ServiceSignIn: Sendable {
+        case deck(Q2Link)
+        case eq(Q2Link)
+    }
+
+    static func signInUnified(base: URL, pin: String) async throws -> ServiceSignIn {
+        var request = URLRequest(url: base.appending(path: "api/login"), timeoutInterval: 10)
+        request.httpMethod = "POST"
+        request.setValue("1", forHTTPHeaderField: "X-Q2")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(["pin": pin])
+        let (data, response) = try await session.data(for: request)
+        let http = try checked(response, data: data, signingIn: true)
+        let cookies = HTTPCookie.cookies(withResponseHeaderFields: http.allHeaderFields as? [String: String] ?? [:], for: base)
+        if let key = cookies.first(where: { $0.name == "q2deck" })?.value {
+            return .deck(Q2Link(base: base, key: key))
+        }
+        if let key = cookies.first(where: { $0.name == "q2eq" })?.value {
+            return .eq(Q2Link(base: base, key: key))
+        }
+        throw DeckError.invalid
+    }
+
     static func signIn(base: URL, pin: String) async throws -> Q2Link {
         var request = URLRequest(url: base.appending(path: "api/login"), timeoutInterval: 10)
         request.httpMethod = "POST"
@@ -507,6 +584,11 @@ struct DeckClient: Sendable {
 
     func verify() async throws {
         guard try await info().name == "Deck" else { throw DeckError.invalid }
+    }
+
+    func probe() async throws {
+        let info: DeckInfo = try await read("api/info", timeout: 3.5)
+        guard info.name == "Deck" else { throw DeckError.invalid }
     }
 
     func info() async throws -> DeckInfo { try await read("api/info") }

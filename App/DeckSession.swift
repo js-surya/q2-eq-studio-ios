@@ -35,6 +35,7 @@ final class DeckSession {
     @ObservationIgnored private var bluetoothLibrary: (key: String, library: DeckLibrary)?
     private var scanTask: Task<Void, Never>?
     private var coverSyncTask: Task<Void, Never>?
+    private var bleAutoConnectTask: Task<Void, Never>?
     private var anchor = ContinuousClock.now
     private(set) var mediaID = UUID()
 
@@ -48,6 +49,7 @@ final class DeckSession {
         savedLink = saved
         link = DeckLinkStore.isDisconnected ? nil : saved
         syncLink.onPlaybackChange = { DeckLiveActivity.shared.bluetoothChanged() }
+        scheduleBluetoothAutoConnect()
     }
 
     func connect(_ link: Q2Link) async throws {
@@ -83,7 +85,8 @@ final class DeckSession {
     }
 
     func disconnect() {
-        syncLink.disconnect()
+        bleAutoConnectTask?.cancel()
+        syncLink.disconnect(byUser: true)
         DeckLinkStore.isDisconnected = true
         link = nil
         reset()
@@ -150,6 +153,9 @@ final class DeckSession {
         let client = DeckClient(link: link)
         while !Task.isCancelled {
             do {
+                if !wifiOnline {
+                    try await client.probe()
+                }
                 try await client.monitor { [weak self] state, full in
                     guard !Task.isCancelled, let self, self.link == link else { return }
                     self.applyPlaybackState(state, full: full)
@@ -161,12 +167,15 @@ final class DeckSession {
                 }
                 wifiOnline = false
                 hasDeckState = true
+                if !syncLink.connected {
+                    scheduleBluetoothAutoConnect(immediate: true)
+                }
                 if case DeckError.signIn = error {
                     playbackIssue = error.localizedDescription
                     return
                 }
                 playbackIssue = "Can't reach Deck. Check that it's open on your Q2."
-                try? await Task.sleep(for: .seconds(3))
+                try? await Task.sleep(for: .seconds(2))
             }
         }
     }
@@ -180,7 +189,13 @@ final class DeckSession {
         if full || state.heart != nil { heart = state.heart }
         if full || state.queue != nil { queueState = state.queue }
         if full || state.includesAccent { q2AccentHex = state.accent }
-        if full || state.connected != nil { wifiOnline = state.connected ?? false }
+        if full || state.connected != nil {
+            wifiOnline = state.connected ?? false
+            if wifiOnline {
+                bleAutoConnectTask?.cancel()
+                syncLink.cancelPendingAutoConnect()
+            }
+        }
         if full || state.playback != nil {
             playback = state.playback
             anchor = .now
@@ -200,6 +215,21 @@ final class DeckSession {
     func wakeConnectionIfNeeded() {
         if wifiLink != nil, !online {
             reconnectRevision = UUID()
+        }
+        scheduleBluetoothAutoConnect()
+    }
+
+    func scheduleBluetoothAutoConnect(immediate: Bool = false) {
+        bleAutoConnectTask?.cancel()
+        guard !online, !syncLink.connected, syncLink.canAutoReconnect else { return }
+        if wifiLink == nil || immediate {
+            syncLink.autoReconnectIfNeeded()
+            return
+        }
+        bleAutoConnectTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2.2))
+            guard !Task.isCancelled, let self, !self.online, !self.syncLink.connected else { return }
+            self.syncLink.autoReconnectIfNeeded()
         }
     }
 
@@ -397,7 +427,7 @@ final class DeckSession {
 }
 
 @MainActor
-private final class BackgroundTaskBox {
+final class BackgroundTaskBox {
     private var id = UIBackgroundTaskIdentifier.invalid
     private(set) var expired = false
     var onExpire: (() -> Void)?

@@ -9,6 +9,8 @@ struct DeckBluetoothNowPlaying: View {
     @Environment(\.deckAccent) private var deckAccent
     @State private var cover: UIImage?
     @State private var cachedLibrary: DeckLibrary?
+    @State private var volumeDraft: Double?
+    @State private var lastVolumeSentAt: ContinuousClock.Instant = .now - .seconds(1)
 
     private var remote: SyncLinkRemote { deck.syncLink }
 
@@ -272,45 +274,91 @@ struct DeckBluetoothNowPlaying: View {
         let duration = max(0, remote.durationSeconds)
         let elapsed = duration > 0 ? min(max(0, remote.elapsedSeconds), duration) : max(0, remote.elapsedSeconds)
         let progress = duration > 0 ? Double(elapsed) / Double(duration) : 0
-        return VStack(spacing: compact ? 2 : 4) {
-            DeckSliderTrack(progress: progress, tracking: false, fill: .primary.opacity(0.86),
-                            onChange: { _ in }, onEnd: { _ in })
-                .frame(height: 32)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Playback Position")
-                .accessibilityValue(duration > 0 ? "\(time(elapsed)) of \(time(duration))" : time(elapsed))
-                .disabled(true)
-            HStack {
-                Text(time(elapsed))
-                Spacer()
-                Text("−" + time(max(0, duration - elapsed)))
-                    .accessibilityLabel("\(time(max(0, duration - elapsed))) remaining")
+        return VStack(spacing: 4) {
+            VStack(spacing: compact ? 2 : 4) {
+                DeckSliderTrack(progress: progress, tracking: false, fill: .primary.opacity(0.86),
+                                onChange: { _ in }, onEnd: { _ in })
+                    .frame(height: 32)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Playback Position")
+                    .accessibilityValue(duration > 0 ? "\(time(elapsed)) of \(time(duration))" : time(elapsed))
+                    .disabled(true)
+                HStack {
+                    Text(time(elapsed))
+                    Spacer()
+                    Text("−" + time(max(0, duration - elapsed)))
+                        .accessibilityLabel("\(time(max(0, duration - elapsed))) remaining")
+                }
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    DeckTransportButton(title: "Previous Track", icon: "backward.fill", compact: compact) {
+                        remote.skip(forward: false)
+                    }
+                    DeckTransportButton(title: remote.isPlaying ? "Pause" : "Play",
+                                        icon: remote.isPlaying ? "pause.fill" : "play.fill",
+                                        primary: true, compact: compact) {
+                        remote.togglePlayback()
+                    }
+                    DeckTransportButton(title: "Next Track", icon: "forward.fill", compact: compact) {
+                        remote.skip(forward: true)
+                    }
+                }
+                .frame(maxWidth: 360)
+                .frame(maxWidth: .infinity)
+                .disabled(remote.trackTitle == nil)
             }
-            .font(.caption.monospacedDigit())
-            .foregroundStyle(.secondary)
-            HStack(spacing: 8) {
-                DeckTransportButton(title: "Previous Track", icon: "backward.fill", compact: compact) {
-                    remote.skip(forward: false)
-                }
-                DeckTransportButton(title: remote.isPlaying ? "Pause" : "Play",
-                                    icon: remote.isPlaying ? "pause.fill" : "play.fill",
-                                    primary: true, compact: compact) {
-                    remote.togglePlayback()
-                }
-                DeckTransportButton(title: "Next Track", icon: "forward.fill", compact: compact) {
-                    remote.skip(forward: true)
-                }
+            .padding(.horizontal, 8)
+            if remote.hasVolume, remote.maxVolume > 0 {
+                volumeSlider(compact: compact)
+                    .padding(.horizontal, 12)
             }
-            .frame(maxWidth: 360)
-            .frame(maxWidth: .infinity)
-            .disabled(remote.trackTitle == nil)
         }
-        .padding(.horizontal, 8)
         .frame(maxWidth: 476)
         .padding(.horizontal, 20)
         .padding(.top, 4)
         .padding(.bottom, compact ? 4 : 8)
         .frame(maxWidth: .infinity)
+    }
+
+    private func volumeSlider(compact: Bool) -> some View {
+        let limit = remote.maxVolume
+        let level = min(Double(limit), max(0, volumeDraft ?? Double(remote.volume)))
+        return HStack(spacing: 10) {
+            Image(systemName: "speaker.fill")
+            DeckSliderTrack(progress: limit > 0 ? level / Double(limit) : 0,
+                            tracking: volumeDraft != nil,
+                            fill: .primary.opacity(0.68)) { fraction in
+                guard remote.connected else { return }
+                let next = fraction * Double(limit)
+                volumeDraft = next
+                let target = min(limit, max(0, Int(next.rounded())))
+                if target != remote.volume, ContinuousClock.now - lastVolumeSentAt >= .milliseconds(140) {
+                    lastVolumeSentAt = .now
+                    remote.setVolume(target)
+                }
+            } onEnd: { fraction in
+                let target = min(limit, max(0, Int((fraction * Double(limit)).rounded())))
+                lastVolumeSentAt = .now
+                remote.setVolume(target)
+                volumeDraft = nil
+            }
+            Image(systemName: "speaker.wave.3.fill")
+        }
+        .frame(height: compact ? 36 : 44)
+        .font(.system(size: 11, weight: .semibold))
+        .foregroundStyle(.secondary)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Q2 Volume")
+        .accessibilityValue("\(Int(level.rounded())) of \(limit)")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: remote.setVolume(remote.volume + 1)
+            case .decrement: remote.setVolume(remote.volume - 1)
+            @unknown default: break
+            }
+        }
+        .disabled(!remote.connected)
     }
 
     private func time(_ seconds: Int) -> String {

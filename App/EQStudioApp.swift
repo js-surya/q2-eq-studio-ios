@@ -57,6 +57,7 @@ struct RootView: View {
 
     private struct DeckEQCheck: Equatable {
         let link: Q2Link?
+        let online: Bool
         let active: Bool
         let workspace: StudioWorkspace
     }
@@ -130,7 +131,11 @@ struct RootView: View {
         } else {
             snapshot = deck.link != nil && !deck.hasDeckState ? .waiting : .disconnected
         }
-        DeckLiveActivity.shared.enqueueSync(snapshot, foreground: phase == .active, immediate: userDisconnected)
+        DeckLiveActivity.shared.enqueueSync(
+            snapshot,
+            foreground: phase == .active,
+            immediate: userDisconnected || DeckLinkStore.isDisconnected
+        )
     }
 
     var body: some View {
@@ -228,9 +233,16 @@ struct RootView: View {
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("deck.openWorkspace"))) { _ in
             workspace = .deck
         }
-        .task(id: DeckEQCheck(link: deck.wifiLink, active: phase == .active, workspace: workspace)) {
+        .task(id: DeckEQCheck(link: deck.wifiLink, online: deck.online, active: phase == .active, workspace: workspace)) {
             guard phase == .active else { return }
             await studio.checkDeckEQ(deck.wifiLink)
+        }
+        .onAppear {
+            if UserDefaults.standard.string(forKey: StudioWorkspace.startupKey) == nil,
+               studio.link == nil,
+               deck.link != nil || deck.syncLink.canReconnectLast {
+                workspace = .deck
+            }
         }
         // The window's size, read from its scene: a view's shrinks as the keyboard comes up (an upright 11-inch
         // iPad's went from 820 x 1123 to 820 x 811 for a search). A view's change is only the cue to look again.

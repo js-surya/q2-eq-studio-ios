@@ -6,6 +6,7 @@ import VisionKit
 
 struct ConnectView: View {
     @Environment(Studio.self) private var studio
+    @Environment(DeckSession.self) private var deck
     let connectThroughDeck: () -> Void
     @State private var scanning = false
     @State private var typing = false
@@ -40,7 +41,7 @@ struct ConnectView: View {
                     .opacity(shown ? 1 : 0)
                     Spacer(minLength: 40)
                     VStack(spacing: 16) {
-                        Text("Open **EQ Studio** on the Q2 under Library → Apps, on the same Wi-Fi as this device.")
+                        Text("Open **Deck** or **EQ Studio** on the Q2, on the same Wi-Fi as this device.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -64,7 +65,9 @@ struct ConnectView: View {
                         }
                         .font(.subheadline.weight(.medium))
                         .buttonStyle(.borderless)
-                        Button("Connect Through Deck", systemImage: "ipod", action: connectThroughDeck)
+                        Button(deck.syncLink.canReconnectLast ? "Open Deck & Bluetooth SyncLink" : "Open Deck",
+                               systemImage: deck.syncLink.canReconnectLast ? "antenna.radiowaves.left.and.right" : "ipod",
+                               action: connectThroughDeck)
                             .buttonStyle(.glass)
                     }
                     .frame(maxWidth: 420)
@@ -133,6 +136,7 @@ private struct Backdrop: View {
 
 struct SignInForm: View {
     @Environment(Studio.self) private var studio
+    @Environment(DeckSession.self) private var deck
     @Environment(\.dismiss) private var dismiss
     @State private var address = ""
     @State private var pin = ""
@@ -152,7 +156,7 @@ struct SignInForm: View {
                         Image("StudioIcon").resizable().frame(width: 64, height: 64)
                             .shadow(color: studio.accent.opacity(0.4), radius: 12, y: 6)
                         Text("Sign In").font(.system(.title, design: .rounded, weight: .bold))
-                        Text("Both are under the QR code on the Q2's screen.")
+                        Text("Under the QR code in Deck or EQ Studio on your Q2.")
                             .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     }
                     .padding(.top, 8)
@@ -248,16 +252,41 @@ struct SignInForm: View {
             Task { await check(link) }
             return
         }
-        guard let base = Q2Link.base(typed: address) else {
-            error = "That isn't an address. It looks like 192.168.1.20:8020."
+        guard let deckBase = DeckClient.address(address), let eqBase = Q2Link.base(typed: address) else {
+            error = "That isn't an address. It looks like 192.168.1.20:8030 or :8020."
             return
         }
+        let trimmedPin = pin.trimmingCharacters(in: .whitespaces)
         busy = true
         error = nil
         Task {
             defer { busy = false }
             do {
-                await check(try await Q2Client.signIn(base: base, pin: pin.trimmingCharacters(in: .whitespaces)))
+                let signedIn: DeckClient.ServiceSignIn
+                if deckBase == eqBase {
+                    signedIn = try await DeckClient.signInUnified(base: deckBase, pin: trimmedPin)
+                } else {
+                    do {
+                        signedIn = try await DeckClient.signInUnified(base: deckBase, pin: trimmedPin)
+                    } catch let deckErr as DeckError {
+                        switch deckErr {
+                        case .missing, .invalid:
+                            signedIn = try await DeckClient.signInUnified(base: eqBase, pin: trimmedPin)
+                        case .signIn, .refused:
+                            throw deckErr
+                        }
+                    } catch is URLError {
+                        signedIn = try await DeckClient.signInUnified(base: eqBase, pin: trimmedPin)
+                    }
+                }
+                switch signedIn {
+                case .deck(let link):
+                    try await connectDeckAndEQ(link, deck: deck, studio: studio)
+                case .eq(let link):
+                    _ = try await Q2Client(link: link).state()
+                    studio.connect(link)
+                }
+                dismiss()
             } catch {
                 self.error = error.localizedDescription
                 pin = ""
@@ -269,11 +298,37 @@ struct SignInForm: View {
         busy = true
         defer { busy = false }
         do {
-            _ = try await Q2Client(link: link).state()
-            studio.connect(link)
+            try await connectUnifiedLink(link, deck: deck, studio: studio)
             dismiss()
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+}
+
+@MainActor
+private func connectDeckAndEQ(_ link: Q2Link, deck: DeckSession, studio: Studio) async throws {
+    try await deck.connect(link)
+    await studio.checkDeckEQ(link)
+    if studio.deckEQLink != nil {
+        studio.useDeckForEQ()
+    } else {
+        NotificationCenter.default.post(name: Notification.Name("deck.openWorkspace"), object: nil)
+    }
+}
+
+@MainActor
+private func connectUnifiedLink(_ link: Q2Link, deck: DeckSession, studio: Studio) async throws {
+    do {
+        try await DeckClient(link: link).verify()
+        try await connectDeckAndEQ(link, deck: deck, studio: studio)
+    } catch let deckError as DeckError {
+        switch deckError {
+        case .invalid, .missing, .signIn:
+            _ = try await Q2Client(link: link).state()
+            studio.connect(link)
+        case .refused:
+            throw deckError
         }
     }
 }
@@ -308,9 +363,10 @@ private struct PinBoxes: View {
     }
 }
 
-/// The camera, reading EQ Studio's QR code.
+/// The camera, reading the Q2's QR code for Deck or EQ Studio.
 private struct ScanView: View {
     @Environment(Studio.self) private var studio
+    @Environment(DeckSession.self) private var deck
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var typeInstead: () -> Void = {}
@@ -349,7 +405,7 @@ private struct ScanView: View {
                 .padding(.horizontal, 20)
                 VStack(spacing: 6) {
                     Text("Scan the Q2's Code").font(.system(.title2, design: .rounded, weight: .bold))
-                    Text("On the Q2: Library → Apps → EQ Studio").font(.subheadline).foregroundStyle(.white.opacity(0.75))
+                    Text("On the Q2: Deck or EQ Studio").font(.subheadline).foregroundStyle(.white.opacity(0.75))
                 }
                 .foregroundStyle(.white)
                 .padding(.top, 8)
@@ -368,16 +424,15 @@ private struct ScanView: View {
         QRScanner(unavailable: { wrong($0) }) { text in
             guard !busy, !done, error == nil else { return }
             guard let link = Q2Link(scanned: text) else {
-                wrong("That isn't EQ Studio's code. Look for it on the Q2's screen, in EQ Studio.")
+                wrong("That isn't a Q2 Deck or EQ Studio code.")
                 return
             }
             busy = true
             Task {
                 do {
-                    _ = try await Q2Client(link: link).state()
+                    try await connectUnifiedLink(link, deck: deck, studio: studio)
                     withAnimation(.spring(duration: 0.4, bounce: 0.4)) { done = true }
                     try? await Task.sleep(for: .milliseconds(700))
-                    studio.connect(link)
                     dismiss()
                     connected()
                 } catch {

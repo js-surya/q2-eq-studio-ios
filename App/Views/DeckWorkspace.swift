@@ -787,10 +787,10 @@ struct DeckLibraryView: View {
         category("Artists", icon: "person.2", route: .artists, chip: chips)
         category("Songs", icon: "music.note", route: .songs, chip: chips)
         category("Genres", icon: "guitars", route: .genres, chip: chips)
+        category("Folders", icon: "folder", route: .folder(title: "Folders", path: ""), chip: chips)
     }
 
     @ViewBuilder private func onlineCategories(chips: Bool = true) -> some View {
-        category("Folders", icon: "folder", route: .folder(title: "Folders", path: ""), chip: chips)
         category("Playlists", icon: "music.note.list", route: .playlists, chip: chips)
         if hasMixtape { category("Mixes", icon: "recordingtape", route: .mixes, chip: chips) }
     }
@@ -1772,10 +1772,20 @@ private struct DeckFoldersView: View {
             }
         }
         .modifier(DeckLibrarySettingsButton())
-        .task {
-            guard let client = deck.client else { return }
-            do { folder = try await client.folder(path) }
-            catch is CancellationError {} catch { self.error = error.localizedDescription }
+        .task(id: "\(deck.online)|\(path)") {
+            guard deck.online, let client = deck.client else {
+                folder = library.offlineFolder(at: path)
+                error = nil
+                return
+            }
+            do {
+                folder = try await client.folder(path)
+                error = nil
+            } catch is CancellationError {
+            } catch {
+                folder = library.offlineFolder(at: path)
+                self.error = nil
+            }
         }
     }
 }
@@ -2065,7 +2075,7 @@ private struct DeckPlayButtons: View {
                     await deck.playSongs(tracks)
                 }
             }
-            .disabled(playDisabled ?? (!deck.online || tracks.isEmpty))
+            .disabled(playDisabled ?? !(tracks.first.map(deck.canPlay) ?? false))
             if !deck.syncLink.connected {
                 action("Shuffle", icon: "shuffle") {
                     let ids = tracks.map(\.id).shuffled()

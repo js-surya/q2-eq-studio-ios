@@ -27,6 +27,9 @@ final class SyncLinkRemote: NSObject {
     private(set) var elapsedSeconds = 0
     private(set) var durationSeconds = 0
     private(set) var isPlaying = false
+    private(set) var volume = 0
+    private(set) var maxVolume = 100
+    private(set) var hasVolume = false
     private(set) var playRequest: String?
     private(set) var playError: String?
 
@@ -35,10 +38,18 @@ final class SyncLinkRemote: NSObject {
     private static let write = CBUUID(string: "D353")
     private static let lastDeviceIDKey = "deck.synclink.lastDeviceID"
     private static let lastDeviceNameKey = "deck.synclink.lastDeviceName"
+    private static let manualDisconnectKey = "deck.synclink.disconnected"
     private static let restoreIdentifier = "me.suryajs.eqstudio.synclink"
 
     private(set) var lastDeviceName: String? = UserDefaults.standard.string(forKey: "deck.synclink.lastDeviceName")
     var canReconnectLast: Bool { !connected && !scanning && savedDeviceUUID != nil }
+    var canAutoReconnect: Bool {
+        canReconnectLast && peripheral == nil && pendingReconnectID == nil
+            && !UserDefaults.standard.bool(forKey: Self.manualDisconnectKey)
+    }
+    var isAttemptingAutoReconnect: Bool { !connected && silentReconnect }
+
+    @ObservationIgnored private var silentReconnect = false
 
     @ObservationIgnored private var manager: CBCentralManager?
     @ObservationIgnored private var discovered: [UUID: CBPeripheral] = [:]
@@ -47,6 +58,7 @@ final class SyncLinkRemote: NSObject {
     @ObservationIgnored private var discoveryTimeout: Task<Void, Never>?
     @ObservationIgnored private var playTimeout: Task<Void, Never>?
     @ObservationIgnored private var statusRefresh: Task<Void, Never>?
+    @ObservationIgnored private var lastVolumeSet: (target: Int, at: ContinuousClock.Instant)?
     @ObservationIgnored private var pendingReconnectID: UUID?
     @ObservationIgnored var onPlaybackChange: (() -> Void)?
     @ObservationIgnored private var sequence: UInt32 = 99
@@ -76,6 +88,7 @@ final class SyncLinkRemote: NSObject {
     }
 
     func scan() {
+        UserDefaults.standard.set(false, forKey: Self.manualDisconnectKey)
         disconnect()
         devices.removeAll()
         discovered.removeAll()
@@ -87,14 +100,34 @@ final class SyncLinkRemote: NSObject {
 
     func reconnectLastDevice() {
         guard let uuid = savedDeviceUUID, !connected else { return }
+        UserDefaults.standard.set(false, forKey: Self.manualDisconnectKey)
         disconnect()
         pendingReconnectID = uuid
         status = "Reconnecting to \(lastDeviceName ?? "Q2")…"
         beginReconnect(ensureManager(), uuid: uuid)
     }
 
+    func autoReconnectIfNeeded() {
+        guard let uuid = savedDeviceUUID, !connected, canAutoReconnect else { return }
+        disconnect()
+        silentReconnect = true
+        pendingReconnectID = uuid
+        status = "Checking Bluetooth for \(lastDeviceName ?? "saved Q2")…"
+        let central = ensureManager()
+        if central.state == .poweredOn {
+            beginReconnect(central, uuid: uuid)
+        }
+    }
+
+    func cancelPendingAutoConnect() {
+        guard !connected, silentReconnect else { return }
+        disconnect()
+    }
+
     func connect(to device: Device) {
         guard let manager, let selected = discovered[device.id], peripheral == nil else { return }
+        UserDefaults.standard.set(false, forKey: Self.manualDisconnectKey)
+        silentReconnect = false
         manager.stopScan()
         scanning = false
         pendingReconnectID = nil
@@ -102,12 +135,15 @@ final class SyncLinkRemote: NSObject {
         connect(peripheral: selected, via: manager, name: device.name)
     }
 
-    private func connect(peripheral selected: CBPeripheral, via manager: CBCentralManager, name: String) {
+    private func connect(peripheral selected: CBPeripheral, via manager: CBCentralManager,
+                         name: String, waitForAvailability: Bool = false) {
         peripheral = selected
         selected.delegate = self
-        status = "Connecting to \(name)…"
+        status = waitForAvailability ? "Waiting for \(name) over Bluetooth…" : "Connecting to \(name)…"
         manager.connect(selected)
-        setTimeout("Couldn't connect. Check that SyncLink is set to Bluetooth on your Q2.")
+        if !waitForAvailability {
+            setTimeout("Couldn't connect. Check that SyncLink is set to Bluetooth on your Q2.")
+        }
     }
 
     private func rememberDevice(id: UUID, name: String) {
@@ -119,8 +155,12 @@ final class SyncLinkRemote: NSObject {
         }
     }
 
-    func disconnect() {
+    func disconnect(byUser: Bool = false) {
+        if byUser {
+            UserDefaults.standard.set(true, forKey: Self.manualDisconnectKey)
+        }
         let wasConnected = connected
+        silentReconnect = false
         discoveryTimeout?.cancel()
         playTimeout?.cancel()
         statusRefresh?.cancel()
@@ -137,6 +177,10 @@ final class SyncLinkRemote: NSObject {
         elapsedSeconds = 0
         durationSeconds = 0
         isPlaying = false
+        volume = 0
+        maxVolume = 100
+        hasVolume = false
+        lastVolumeSet = nil
         playRequest = nil
         playError = nil
         trackSearch = nil
@@ -250,6 +294,16 @@ final class SyncLinkRemote: NSObject {
         return scheduleStatusRefresh(includeTrack: true)
     }
 
+    func setVolume(_ value: Int) {
+        guard connected, hasVolume, maxVolume > 0 else { return }
+        let clamped = min(maxVolume, max(0, value))
+        volume = clamped
+        lastVolumeSet = (clamped, .now)
+        let info = SyncLinkMessage.number(1, UInt64(maxVolume))
+            + SyncLinkMessage.number(2, UInt64(clamped))
+        send(0x08, payload: SyncLinkMessage.blob(1, info))
+    }
+
     @discardableResult
     private func scheduleStatusRefresh(includeTrack: Bool) -> Task<Void, Never> {
         statusRefresh?.cancel()
@@ -280,7 +334,8 @@ final class SyncLinkRemote: NSObject {
         case .poweredOn:
             if let known = manager.retrievePeripherals(withIdentifiers: [uuid]).first {
                 pendingReconnectID = nil
-                connect(peripheral: known, via: manager, name: known.name ?? lastDeviceName ?? "Q2")
+                connect(peripheral: known, via: manager, name: known.name ?? lastDeviceName ?? "Q2",
+                        waitForAvailability: silentReconnect)
             } else {
                 pendingReconnectID = nil
                 scanning = true
@@ -296,10 +351,13 @@ final class SyncLinkRemote: NSObject {
 
     private func setTimeout(_ message: String) {
         discoveryTimeout?.cancel()
+        let isSilent = silentReconnect
         discoveryTimeout = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(12))
+            try? await Task.sleep(for: .seconds(isSilent ? 10 : 12))
             guard !Task.isCancelled, let self, !self.connected else { return }
-            if self.scanning && !self.devices.isEmpty {
+            if isSilent {
+                self.disconnect()
+            } else if self.scanning && !self.devices.isEmpty {
                 self.manager?.stopScan()
                 self.scanning = false
                 self.status = "Choose your Q2."
@@ -361,8 +419,10 @@ final class SyncLinkRemote: NSObject {
             incoming.removeFirst(end)
             if command == 0x02, kind == 1, !connected {
                 discoveryTimeout?.cancel()
+                silentReconnect = false
                 connected = true
                 status = "Connected via Bluetooth"
+                send(0x06)
                 send(0x0b)
                 statusStamp = send(0x23)
             } else if (command == 0x81 && kind == 6) || (command == 0x22 && kind == 2) {
@@ -393,6 +453,24 @@ final class SyncLinkRemote: NSObject {
                 if command == 0x24 { statusStamp = nil }
                 // SyncLink omits field 1 for the default (playing) state.
                 isPlaying = (SyncLinkMessage.integer(1, in: payload) ?? 0) == 0
+            } else if (command == 0x07 && kind == 3) || (command == 0x0a && (kind == 3 || kind == 0x40)) {
+                if let info = SyncLinkMessage.bytes(1, in: payload) {
+                    let parsedMax = Int(SyncLinkMessage.integer(1, in: info) ?? UInt64(maxVolume > 0 ? maxVolume : 100))
+                    let parsedVol = Int(SyncLinkMessage.integer(2, in: info) ?? 0)
+                    if parsedMax > 0 {
+                        maxVolume = parsedMax
+                        let nextVol = min(parsedMax, max(0, parsedVol))
+                        if let pending = lastVolumeSet,
+                           ContinuousClock.now - pending.at < .milliseconds(450),
+                           nextVol != pending.target {
+                            // Wait for Q2 to finish applying the latest volume change.
+                        } else {
+                            volume = nextVol
+                            if nextVol == lastVolumeSet?.target { lastVolumeSet = nil }
+                        }
+                        hasVolume = true
+                    }
+                }
             } else if command == 0x19 {
                 send(0x0b)
             }

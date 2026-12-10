@@ -505,7 +505,7 @@ struct SyncLinkConnectionRows: View {
     var body: some View {
         if syncLink.connected {
             LabeledContent("Status", value: syncLink.status)
-            Button("Disconnect Bluetooth", systemImage: "link.badge.minus") { syncLink.disconnect() }
+            Button("Disconnect Bluetooth", systemImage: "link.badge.minus") { syncLink.disconnect(byUser: true) }
         } else {
             if syncLink.canReconnectLast {
                 Button("Reconnect to \(syncLink.lastDeviceName ?? "Saved Q2")",
