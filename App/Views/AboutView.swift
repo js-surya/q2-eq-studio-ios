@@ -2,7 +2,7 @@
 // Settings, and About: what this is, who made it, and everyone whose work it stands on.
 import SwiftUI
 
-/// Settings: the Q2 this device is signed in to, the look, the graph's extras, the keys, and About.
+/// Settings: the Q2 connection, appearance, general preferences, and About.
 struct SettingsView: View {
     @Environment(Studio.self) private var studio
     @Environment(DeckSession.self) private var deck
@@ -12,34 +12,161 @@ struct SettingsView: View {
     @AppStorage(StudioWorkspace.startupKey) private var savedWorkspace = StudioWorkspace.eq.rawValue
     @AppStorage(DeckLiveActivity.preferenceKey) private var showsDeckActivity = true
     @AppStorage("deck.follow-q2-accent") private var followQ2Accent = false
-    @State private var confirmDisconnect = false
-    @State private var addAddress = false
     @State private var showAbout = false
+
+    private var connectionSummary: String {
+        if studio.usesDeckForEQ { return "Deck" }
+        if studio.link != nil { return "Standalone" }
+        return "Not Paired"
+    }
+
+    private var appVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
+    }
 
     var body: some View {
         @Bindable var studio = studio
         Form {
-            Section("Workspace") {
-                Picker("Startup Workspace", selection: Binding(
+            Section {
+                NavigationLink {
+                    Q2ConnectionSettingsView()
+                } label: {
+                    LabeledContent {
+                        Text(connectionSummary)
+                    } label: {
+                        settingLabel("EQ & Address", systemImage: "ipod")
+                    }
+                }
+                NavigationLink {
+                    SyncLinkSettingsView()
+                } label: {
+                    LabeledContent {
+                        HStack(spacing: 6) {
+                            if deck.syncLink.connected {
+                                Circle().fill(.green).frame(width: 7, height: 7)
+                            }
+                            Text(deck.syncLink.connected ? "Connected" : "Off")
+                        }
+                    } label: {
+                        settingLabel("Bluetooth SyncLink", systemImage: "antenna.radiowaves.left.and.right")
+                    }
+                }
+                if deck.scanningLibrary {
+                    if let scanned = deck.scanStatus?.scanned, let total = deck.scanStatus?.total, total > 0 {
+                        ProgressView("Rescanning Card", value: Double(min(max(scanned, 0), total)), total: Double(total))
+                    } else {
+                        ProgressView("Rescanning Card…")
+                    }
+                } else if deck.client != nil {
+                    Button { deck.rescanLibrary() } label: {
+                        settingLabel("Rescan Card", systemImage: "arrow.trianglehead.clockwise")
+                    }
+                    .tint(.primary)
+                }
+            } header: {
+                Text("Q2")
+            } footer: {
+                if let message = deck.scanMessage, !deck.scanningLibrary {
+                    Text(message)
+                }
+            }
+            .listRowBackground(Color.rowBackgroundBase)
+
+            Section("Appearance") {
+                ThemePicker()
+                Toggle(isOn: $followQ2Accent) {
+                    HStack(spacing: 8) {
+                        settingLabel("Follow Q2 Accent", systemImage: "paintpalette")
+                        if followQ2Accent, let color = deck.q2AccentColor {
+                            Circle().fill(color).frame(width: 10, height: 10)
+                        }
+                    }
+                }
+            }
+            .listRowBackground(Color.rowBackgroundBase)
+
+            Section("General") {
+                Picker(selection: Binding(
                     get: { StudioWorkspace.startup(from: savedWorkspace) },
                     set: { savedWorkspace = $0.rawValue }
                 )) {
                     ForEach(StudioWorkspace.allCases) { workspace in
                         Label(workspace.title, systemImage: workspace.icon).tag(workspace)
                     }
+                } label: {
+                    settingLabel("Startup Workspace", systemImage: "rectangle.3.group")
+                }
+                Toggle(isOn: $showsDeckActivity) {
+                    settingLabel("Live Activity", systemImage: "livephoto")
+                }
+                Toggle(isOn: $studio.showEachBand) {
+                    settingLabel("Each Band's Curve", systemImage: "waveform.path")
                 }
             }
             .listRowBackground(Color.rowBackgroundBase)
+
             Section {
-                if let link = studio.link {
-                    LabeledContent("EQ Connection", value: studio.usesDeckForEQ ? "Deck" : "Standalone EQ")
+                // Pushed from Settings itself, not by value: Settings is open through its gear's binding,
+                // and a value pushed onto the tab's path would close it again.
+                Button { showAbout = true } label: {
+                    HStack {
+                        settingLabel("About Q2 Studio", systemImage: "info.circle")
+                        Spacer()
+                        Text(appVersion).foregroundStyle(.secondary)
+                        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .tint(.primary)
+            }
+            .listRowBackground(Color.rowBackgroundBase)
+        }
+        .formStyle(.grouped)
+        .basePalette()
+        .clearOfLiveStatus()
+        .preference(key: HidesDeckLibraryBarKey.self, value: true)
+        .navigationTitle("Settings")
+        .toolbar {
+            if sheet { ToolbarItem(placement: .confirmationAction) { Button("Done", systemImage: "checkmark") { dismiss() } } }
+        }
+        .navigationDestination(isPresented: $showAbout) { AboutView() }
+        #if DEBUG
+        .onAppear { if ProcessInfo.processInfo.environment["EQS_TAB"] == "about" { showAbout = true } }
+        #endif
+        .tint(studio.accent)
+    }
+
+    private func settingLabel(_ title: String, systemImage: String) -> some View {
+        Label {
+            Text(title)
+        } icon: {
+            Image(systemName: systemImage).foregroundStyle(studio.accent)
+        }
+    }
+}
+
+private struct Q2ConnectionSettingsView: View {
+    @Environment(Studio.self) private var studio
+    @Environment(DeckSession.self) private var deck
+    @State private var confirmDisconnect = false
+    @State private var addAddress = false
+
+    var body: some View {
+        Form {
+            if let link = studio.link {
+                Section("Active Connection") {
+                    LabeledContent("Mode", value: studio.usesDeckForEQ ? "Deck" : "Standalone EQ")
                     LabeledContent("Address", value: link.address)
                     if studio.addresses.count > 1 {
-                        LabeledContent("Also Reached At", value: studio.addresses.filter { $0 != link.base }
+                        LabeledContent("Other Addresses", value: studio.addresses.filter { $0 != link.base }
                             .map { Q2Link(base: $0, key: "").address }.joined(separator: ", "))
                     }
-                    LabeledContent("Live EQ", value: studio.live.local ? "Not on this Q2 Pod" : studio.live.on ? "On" : "—")
+                    LabeledContent("Live EQ", value: studio.live.local ? "Not on this Q2 Pod" : studio.live.on ? "On" : "Off")
                 }
+                .listRowBackground(Color.rowBackgroundBase)
+            }
+
+            Section {
                 if studio.deckEQLink != nil && !studio.usesDeckForEQ {
                     Button("Use Deck for EQ", systemImage: "ipod") { studio.useDeckForEQ() }
                 }
@@ -53,124 +180,42 @@ struct SettingsView: View {
                     Button("Add Another Address…", systemImage: "plus") { addAddress = true }
                     Button("Sign Out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) { confirmDisconnect = true }
                 }
-            } header: {
-                Text("Q2")
             } footer: {
                 if studio.usesDeckForEQ {
                     Text("EQ Studio shares Deck's sign-in. Manage it in Deck → Library → Deck Connection.")
                 } else if studio.link == nil {
-                    Text("Pair with Deck or EQ Studio to hear the EQ on your Q2 and access its card.")
+                    Text("Pair with Deck or EQ Studio to apply live EQ on your Q2.")
                 } else {
-                    Text("Away from the Q2's Wi-Fi, add its Tailscale address: Tailscale on the Q2 shows it under Settings → Apps Shared Now.")
+                    Text("Away from the Q2's Wi-Fi, add its Tailscale address from Settings → Apps Shared Now on the Q2.")
                 }
             }
             .listRowBackground(Color.rowBackgroundBase)
-            Section("Deck Library") {
-                if deck.scanningLibrary {
-                    if let scanned = deck.scanStatus?.scanned, let total = deck.scanStatus?.total, total > 0 {
-                        ProgressView("Rescanning the Card", value: Double(min(max(scanned, 0), total)), total: Double(total))
-                    } else {
-                        ProgressView("Rescanning the Card…")
-                    }
-                } else {
-                    Button("Rescan Card", systemImage: "arrow.trianglehead.clockwise") { deck.rescanLibrary() }
-                        .disabled(deck.client == nil)
-                    if let message = deck.scanMessage {
-                        Text(message).font(.footnote).foregroundStyle(.secondary)
-                    } else if deck.link == nil {
-                        Text("Connect Deck to rescan your Q2's library.").font(.footnote).foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .listRowBackground(Color.rowBackgroundBase)
-            Section {
-                if deck.syncLink.connected {
-                    LabeledContent("Status", value: deck.syncLink.status)
-                    Button("Disconnect Bluetooth", systemImage: "link.badge.minus") { deck.syncLink.disconnect() }
-                } else {
-                    if deck.syncLink.canReconnectLast {
-                        Button("Reconnect to \(deck.syncLink.lastDeviceName ?? "Saved Q2")",
-                               systemImage: "arrow.clockwise") {
-                            deck.syncLink.reconnectLastDevice()
-                        }
-                    }
-                    Button("Find Nearby Q2", systemImage: "antenna.radiowaves.left.and.right") { deck.syncLink.scan() }
-                        .disabled(deck.syncLink.scanning)
-                    ForEach(deck.syncLink.devices) { device in
-                        Button(device.name, systemImage: "ipod") { deck.syncLink.connect(to: device) }
-                    }
-                    Text(deck.syncLink.status).font(.footnote).foregroundStyle(.secondary)
-                }
-            } header: {
-                Text("Bluetooth Playback")
-            } footer: {
-                Text("On your Q2, set Settings → System → Wireless → SyncLink to Bluetooth. Open Library over Wi-Fi first to save your music list.")
-            }
-            .listRowBackground(Color.rowBackgroundBase)
-            Section("Live Activity") {
-                Toggle("Show Q2 Live Activity", systemImage: "livephoto", isOn: $showsDeckActivity)
-            }
-            .listRowBackground(Color.rowBackgroundBase)
-            Section {
-                ThemePicker()
-                Toggle("Follow Q2 Accent", isOn: $followQ2Accent)
-                if followQ2Accent {
-                    HStack {
-                        Text("Q2 Accent")
-                        Spacer()
-                        if let color = deck.q2AccentColor, let hex = deck.q2AccentHex {
-                            HStack(spacing: 6) {
-                                Circle().fill(color).frame(width: 12, height: 12)
-                                Text(hex.uppercased()).font(.footnote.monospaced()).foregroundStyle(.secondary)
-                            }
+
+            if deck.scanningLibrary || deck.client != nil || deck.scanMessage != nil {
+                Section("Deck Library") {
+                    if deck.scanningLibrary {
+                        if let scanned = deck.scanStatus?.scanned, let total = deck.scanStatus?.total, total > 0 {
+                            ProgressView("Rescanning Card", value: Double(min(max(scanned, 0), total)), total: Double(total))
                         } else {
-                            Text(deck.online ? "Neutral or not shared" : "Connect Deck")
-                                .font(.footnote).foregroundStyle(.secondary)
+                            ProgressView("Rescanning Card…")
+                        }
+                    } else {
+                        Button("Rescan Card", systemImage: "arrow.trianglehead.clockwise") { deck.rescanLibrary() }
+                            .disabled(deck.client == nil)
+                        if let message = deck.scanMessage {
+                            Text(message).font(.footnote).foregroundStyle(.secondary)
                         }
                     }
                 }
-            } header: {
-                Text("Appearance")
-            } footer: {
-                Text("Follow Q2 Accent tints Deck with the accent colour picked on your Q2.")
+                .listRowBackground(Color.rowBackgroundBase)
             }
-            .listRowBackground(Color.rowBackgroundBase)
-            Section {
-                Toggle("Each Band's Curve", isOn: $studio.showEachBand)
-            } header: {
-                Text("Graph")
-            }
-            .listRowBackground(Color.rowBackgroundBase)
-            Section {
-                // Pushed from Settings itself, not by value: Settings is open through its gear's binding,
-                // and a value pushed onto the tab's path would close it again.
-                Button { showAbout = true } label: {
-                    HStack {
-                        Label {
-                            Text("About Q2 Studio")
-                        } icon: {
-                            Image(systemName: "info.circle").foregroundStyle(studio.accent)
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .tint(.primary)
-            }
-            .listRowBackground(Color.rowBackgroundBase)
         }
         .formStyle(.grouped)
         .basePalette()
         .clearOfLiveStatus()
-        .navigationTitle("Settings")
-        .toolbar {
-            if sheet { ToolbarItem(placement: .confirmationAction) { Button("Done", systemImage: "checkmark") { dismiss() } } }
-        }
-        .navigationDestination(isPresented: $showAbout) { AboutView() }
-        #if DEBUG
-        .onAppear { if ProcessInfo.processInfo.environment["EQS_TAB"] == "about" { showAbout = true } }
-        #endif
+        .preference(key: HidesDeckLibraryBarKey.self, value: true)
+        .navigationTitle("EQ & Address")
+        .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $addAddress) { SignInForm() }
         .confirmationDialog("Sign out of Standalone EQ?", isPresented: $confirmDisconnect, titleVisibility: .visible) {
             Button("Sign Out", role: .destructive) { studio.disconnect() }
@@ -181,8 +226,33 @@ struct SettingsView: View {
     }
 }
 
-/// About: what this is, who made it, and whose work it stands on.
+private struct SyncLinkSettingsView: View {
+    @Environment(Studio.self) private var studio
+    @Environment(DeckSession.self) private var deck
+
+    var body: some View {
+        Form {
+            Section {
+                SyncLinkConnectionRows(syncLink: deck.syncLink)
+            } footer: {
+                Text("On your Q2, set Settings → System → Wireless → SyncLink to Bluetooth. Open Library over Wi-Fi first to cache your tracks.")
+            }
+            .listRowBackground(Color.rowBackgroundBase)
+        }
+        .formStyle(.grouped)
+        .basePalette()
+        .clearOfLiveStatus()
+        .preference(key: HidesDeckLibraryBarKey.self, value: true)
+        .navigationTitle("Bluetooth SyncLink")
+        .navigationBarTitleDisplayMode(.inline)
+        .tint(studio.accent)
+    }
+}
+
+/// About: what this is, who made it, and everyone whose work it stands on.
 struct AboutView: View {
+    @Environment(Studio.self) private var studio
+
     private var version: String {
         let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
         let b = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
@@ -192,52 +262,75 @@ struct AboutView: View {
     var body: some View {
         Form {
             Section {
-                VStack(spacing: 10) {
+                VStack(spacing: 8) {
                     Image("StudioIcon")
                         .resizable()
-                        .frame(width: 84, height: 84)
+                        .frame(width: 80, height: 80)
+                        .shadow(color: .black.opacity(0.16), radius: 8, y: 4)
                         .accessibilityHidden(true)
                     Text("Q2 Studio").font(.title2.bold())
                     Text(version).font(.subheadline).foregroundStyle(.secondary)
-                    Text("Tune your Q2, browse its music, and control playback from your iPhone or iPad.")
-                        .font(.callout)
+                    Text("EQ, music library, and playback for your Shanling Q2.")
+                        .font(.footnote)
                         .multilineTextAlignment(.center)
                         .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
+                .padding(.vertical, 6)
+            }
+            .listRowBackground(Color.clear)
+
+            Section("Credits") {
+                Person(login: "js-surya", name: "Surya JS", role: "iPhone and iPad app")
+                Person(login: "DiamondBond", role: "Q2 Pod, EQ Studio, Deck & Mixtape")
             }
             .listRowBackground(Color.rowBackgroundBase)
 
-            Section("Developer") {
-                Person(login: "js-surya", name: "Surya JS", role: "Q2 Studio for iPhone and iPad")
-            }
-            .listRowBackground(Color.rowBackgroundBase)
-
-            Section {
-                Person(login: "DiamondBond", role: "Q2 Pod, EQ Studio, Deck and Mixtape")
+            Section("Q2 Ecosystem") {
                 ForEach(Acknowledgement.q2Projects) { project in
-                    acknowledgementRow(project)
-                }
-            } header: {
-                Text("Q2 Projects")
-            } footer: {
-                Text("Thanks to the Q2 Pod contributors and everyone who tests builds, reports bugs, and shares feedback.")
-            }
-            .listRowBackground(Color.rowBackgroundBase)
-
-            Section("Acknowledgements") {
-                ForEach(Acknowledgement.upstream) { project in
-                    acknowledgementRow(project)
+                    compactProjectRow(project)
                 }
             }
             .listRowBackground(Color.rowBackgroundBase)
 
             Section {
-                Link("GNU General Public License v3.0", destination: URL(string: "https://www.gnu.org/licenses/gpl-3.0.html")!)
-                Link("Source Code", destination: URL(string: "https://github.com/js-surya/q2-eq-studio-ios")!)
-            } header: {
-                Text("Licence")
+                NavigationLink {
+                    AcknowledgementsView()
+                } label: {
+                    LabeledContent {
+                        Text("\(Acknowledgement.upstream.count)")
+                    } label: {
+                        Label {
+                            Text("Acknowledgements")
+                        } icon: {
+                            Image(systemName: "doc.text").foregroundStyle(studio.accent)
+                        }
+                    }
+                }
+                Link(destination: URL(string: "https://github.com/js-surya/q2-eq-studio-ios")!) {
+                    HStack {
+                        Label {
+                            Text("Source Code")
+                        } icon: {
+                            Image(systemName: "chevron.left.forwardslash.chevron.right").foregroundStyle(studio.accent)
+                        }
+                        Spacer()
+                        Image(systemName: "arrow.up.right").font(.footnote).foregroundStyle(.tertiary)
+                    }
+                }
+                .tint(.primary)
+                Link(destination: URL(string: "https://www.gnu.org/licenses/gpl-3.0.html")!) {
+                    HStack {
+                        Label {
+                            Text("GNU GPL v3.0 Licence")
+                        } icon: {
+                            Image(systemName: "doc.plaintext").foregroundStyle(studio.accent)
+                        }
+                        Spacer()
+                        Image(systemName: "arrow.up.right").font(.footnote).foregroundStyle(.tertiary)
+                    }
+                }
+                .tint(.primary)
             } footer: {
                 Text("Q2 Studio is an independent app for the Shanling Q2, released under GPL-3.0-only.")
             }
@@ -246,21 +339,23 @@ struct AboutView: View {
         .formStyle(.grouped)
         .basePalette()
         .clearOfLiveStatus()
+        .preference(key: HidesDeckLibraryBarKey.self, value: true)
         .navigationTitle("About")
+        .navigationBarTitleDisplayMode(.inline)
+        .tint(studio.accent)
     }
 
-    private func acknowledgementRow(_ project: Acknowledgement) -> some View {
+    private func compactProjectRow(_ project: Acknowledgement) -> some View {
         Link(destination: project.url) {
             HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text(project.title).font(.body.weight(.medium))
-                    Text(project.detail).font(.footnote).foregroundStyle(.secondary)
-                    if let licence = project.licence {
-                        Text(licence).font(.caption2).foregroundStyle(.secondary)
-                    }
+                    Text(project.summary).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .multilineTextAlignment(.leading)
+                if let licence = project.licence {
+                    Text(licence).font(.caption2).foregroundStyle(.tertiary)
+                }
                 Image(systemName: "arrow.up.right")
                     .font(.footnote)
                     .foregroundStyle(.tertiary)
@@ -269,6 +364,47 @@ struct AboutView: View {
         }
         .tint(.primary)
         .accessibilityElement(children: .combine)
+    }
+}
+
+private struct AcknowledgementsView: View {
+    var body: some View {
+        Form {
+            Section {
+                ForEach(Acknowledgement.upstream) { project in
+                    Link(destination: project.url) {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 6) {
+                                    Text(project.title).font(.body.weight(.medium))
+                                    if let licence = project.licence {
+                                        Text(licence).font(.caption2).foregroundStyle(.tertiary)
+                                    }
+                                }
+                                Text(project.detail).font(.footnote).foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .multilineTextAlignment(.leading)
+                            Image(systemName: "arrow.up.right")
+                                .font(.footnote)
+                                .foregroundStyle(.tertiary)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .tint(.primary)
+                    .accessibilityElement(children: .combine)
+                }
+            } footer: {
+                Text("Thanks to the Q2 Pod contributors and everyone who tests builds, reports bugs, and shares feedback.")
+            }
+            .listRowBackground(Color.rowBackgroundBase)
+        }
+        .formStyle(.grouped)
+        .basePalette()
+        .clearOfLiveStatus()
+        .preference(key: HidesDeckLibraryBarKey.self, value: true)
+        .navigationTitle("Acknowledgements")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -281,13 +417,13 @@ private struct Person: View {
     var body: some View {
         Link(destination: URL(string: "https://github.com/\(login)")!) {
             HStack(spacing: 12) {
-                Avatar(login: login, size: 44)
+                Avatar(login: login, size: 38)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(name ?? login).font(.body.weight(.semibold)).foregroundStyle(.primary)
                         if name != nil { Text(login).font(.footnote).foregroundStyle(.secondary) }
                     }
-                    Text(role).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.leading)
+                    Text(role).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 0)
                 Image(systemName: "arrow.up.right").font(.footnote).foregroundStyle(.tertiary)
@@ -315,40 +451,77 @@ private struct Avatar: View {
 }
 
 private struct Acknowledgement: Identifiable {
-    let title, detail: String
+    let title, summary, detail: String
     var licence: String? = nil
     let url: URL
     var id: String { title }
 
     static let q2Projects: [Acknowledgement] = [
-        .init(title: "Q2 Pod", detail: "Community firmware for the Shanling Q2. It applies the live EQ and handles playback and remote input.",
+        .init(title: "Q2 Pod",
+              summary: "Community Q2 firmware & live EQ",
+              detail: "Community firmware for the Shanling Q2. It applies the live EQ and handles playback and remote input.",
               licence: "GPL-3.0", url: URL(string: "https://github.com/DiamondBond/q2-pod")!),
-        .init(title: "EQ Studio", detail: "The Q2's EQ editor and API. The iPhone and iPad app adapts its EQ tools and uses its app icon.",
+        .init(title: "EQ Studio",
+              summary: "Web EQ editor, API & app icon",
+              detail: "The Q2's EQ editor and API. The iPhone and iPad app adapts its EQ tools and uses its app icon.",
               licence: "GPL-3.0-only", url: URL(string: "https://github.com/DiamondBond/q2-eq-studio")!),
-        .init(title: "Deck", detail: "The Q2 app behind Now Playing, Library, lyrics, the queue, and Live Q2. Its pairing can also connect EQ Studio.",
+        .init(title: "Deck",
+              summary: "Now Playing, library & queue",
+              detail: "The Q2 app behind Now Playing, Library, lyrics, the queue, and Live Q2. Its pairing can also connect EQ Studio.",
               licence: "GPL-3.0-only", url: URL(string: "https://github.com/DiamondBond/q2-deck")!),
-        .init(title: "Mixtape", detail: "Generates mixes from the Q2's library. Deck brings those mixes and playlist saving into the app.",
+        .init(title: "Mixtape",
+              summary: "Mix generator & playlist saving",
+              detail: "Generates mixes from the Q2's library. Deck brings those mixes and playlist saving into the app.",
               licence: "GPL-3.0", url: URL(string: "https://github.com/DiamondBond/q2-mixtape")!)
     ]
 
     static let upstream: [Acknowledgement] = [
-        .init(title: "Q2 Theme Studio", detail: "Tyler (tyleree) built the EQ tools that EQ Studio adapted. Their logic is ported to Swift in EQCore.",
+        .init(title: "Q2 Theme Studio", summary: "", detail: "Tyler (tyleree) built the EQ tools that EQ Studio adapted. Their logic is ported to Swift in EQCore.",
               licence: "GPL-3.0", url: URL(string: "https://tyleree.github.io/q2-themes/")!),
-        .init(title: "AutoEq", detail: "Jaakko Pasanen's headphone and IEM presets use measurements from Crinacle, oratory1990, and other reviewers.",
+        .init(title: "AutoEq", summary: "", detail: "Jaakko Pasanen's headphone and IEM presets use measurements from Crinacle, oratory1990, and other reviewers.",
               licence: "MIT", url: URL(string: "https://github.com/jaakkopasanen/AutoEq")!),
-        .init(title: "squig.link", detail: "The reviewers and target authors whose measurements and curves appear in Response.",
+        .init(title: "squig.link", summary: "", detail: "The reviewers and target authors whose measurements and curves appear in Response.",
               url: URL(string: "https://squig.link")!),
-        .init(title: "File Browser", detail: "By group-a-study. EQ Studio and Deck build on its Q2 integration and sign-in code.",
+        .init(title: "File Browser", summary: "", detail: "By group-a-study. EQ Studio and Deck build on its Q2 integration and sign-in code.",
               licence: "MIT", url: URL(string: "https://github.com/group-a-study/q2-filebrowser")!),
-        .init(title: "PEQdB Studio", detail: "Inspired the layout and keyboard controls of EQ Studio's web editor.",
+        .init(title: "PEQdB Studio", summary: "", detail: "Inspired the layout and keyboard controls of EQ Studio's web editor.",
               url: URL(string: "https://peqdb.com/studio")!),
-        .init(title: "ListenBrainz", detail: "Provides the recommendations and similar artists used by Mixtape's online mixes.",
+        .init(title: "ListenBrainz", summary: "", detail: "Provides the recommendations and similar artists used by Mixtape's online mixes.",
               url: URL(string: "https://listenbrainz.org")!),
-        .init(title: "MusicBrainz", detail: "Provides artist names for Mixtape's Similar Artists mixes.",
+        .init(title: "MusicBrainz", summary: "", detail: "Provides artist names for Mixtape's Similar Artists mixes.",
               url: URL(string: "https://musicbrainz.org")!)
     ]
 }
 
+
+struct HidesDeckLibraryBarKey: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
+}
+
+struct SyncLinkConnectionRows: View {
+    let syncLink: SyncLinkRemote
+
+    var body: some View {
+        if syncLink.connected {
+            LabeledContent("Status", value: syncLink.status)
+            Button("Disconnect Bluetooth", systemImage: "link.badge.minus") { syncLink.disconnect() }
+        } else {
+            if syncLink.canReconnectLast {
+                Button("Reconnect to \(syncLink.lastDeviceName ?? "Saved Q2")",
+                       systemImage: "arrow.clockwise") {
+                    syncLink.reconnectLastDevice()
+                }
+            }
+            Button("Find Nearby Q2", systemImage: "antenna.radiowaves.left.and.right") { syncLink.scan() }
+                .disabled(syncLink.scanning)
+            ForEach(syncLink.devices) { device in
+                Button(device.name, systemImage: "ipod") { syncLink.connect(to: device) }
+            }
+            LabeledContent("Status", value: syncLink.status)
+        }
+    }
+}
 
 extension View {
     /// The gear at the top of a tab, on an iPhone and an iPad: Settings as a page of that tab, Back to it.

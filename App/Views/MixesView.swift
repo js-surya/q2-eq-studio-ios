@@ -114,11 +114,11 @@ struct MixSeedPicker: View {
                                 HStack(spacing: 12) {
                                     if kind == .artist {
                                         DeckLibraryArtwork(deck: deck, path: entry.artPath, fallback: entry.fallbackArtPath,
-                                                           points: 44, pixels: 96)
+                                                           points: 44, pixels: DeckLibraryCache.thumbnailSize)
                                             .clipShape(.circle)
                                     } else {
                                         DeckLibraryArtwork(deck: deck, path: entry.artPath, fallback: entry.fallbackArtPath,
-                                                           points: 44, pixels: 96)
+                                                           points: 44, pixels: DeckLibraryCache.thumbnailSize)
                                     }
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text(entry.title).font(.body.weight(.medium)).foregroundStyle(.primary).lineLimit(2)
@@ -231,7 +231,8 @@ struct MixDetail: View {
                                 let fallback = albumArtworkPath(for: trackID, in: library)
                                 HStack(spacing: 12) {
                                     DeckLibraryArtwork(deck: deck, path: "/api/art/track/\(trackID)",
-                                                       fallback: fallback, points: 44, pixels: 96)
+                                                       fallback: fallback, points: 44,
+                                                       pixels: DeckLibraryCache.thumbnailSize)
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text(song.title).font(.body.weight(.medium)).foregroundStyle(.primary).lineLimit(2)
                                         if !song.artist.isEmpty {

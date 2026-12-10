@@ -6,17 +6,18 @@ struct DeckCover: View {
     var radius: CGFloat = 16
 
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: radius).fill(.quaternary)
-            if let image {
-                Image(uiImage: image).resizable().scaledToFill()
-            } else {
-                Image(systemName: "music.note").imageScale(.large).foregroundStyle(.secondary)
+        RoundedRectangle(cornerRadius: radius)
+            .fill(.quaternary)
+            .aspectRatio(1, contentMode: .fit)
+            .overlay {
+                if let image {
+                    Image(uiImage: image).resizable().scaledToFill()
+                } else {
+                    Image(systemName: "music.note").imageScale(.large).foregroundStyle(.secondary)
+                }
             }
-        }
-        .aspectRatio(1, contentMode: .fit)
-        .clipShape(RoundedRectangle(cornerRadius: radius))
-        .accessibilityHidden(true)
+            .clipShape(RoundedRectangle(cornerRadius: radius))
+            .accessibilityHidden(true)
     }
 }
 
@@ -127,8 +128,8 @@ struct DeckNowPlaying: View {
                 if let focusedPanel, focusedPanel != .lyrics {
                     Color.groupedBackgroundBase.ignoresSafeArea()
                 } else {
-                    artworkBackdrop(lyrics: layout != .phone && (focusedPanel == .lyrics || playerShowsLyrics))
-                        .ignoresSafeArea()
+                artworkBackdrop(lyrics: layout != .phone && (focusedPanel == .lyrics || playerShowsLyrics))
+                    .ignoresSafeArea()
                 }
             }
             .navigationTitle(layout.hasCompanion ? "" : (portraitPanel?.title ?? (expandsLyrics ? "Lyrics" : "")))
@@ -543,32 +544,8 @@ struct DeckNowPlaying: View {
     }
 
     private func artworkBackdrop(lyrics: Bool) -> some View {
-        let surface = Color(uiColor: .systemBackground)
-        return GeometryReader { space in
-            ZStack {
-                surface
-                if let cover = deck.cover, !lyrics || !reduceTransparency {
-                    Image(uiImage: cover)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: space.size.width, height: space.size.height)
-                        .clipped()
-                        .scaleEffect(1.16)
-                        .blur(radius: lyrics ? 76 : 56)
-                        .saturation(1.05)
-                        .opacity(colorScheme == .dark ? (lyrics ? 0.47 : 0.62) : (lyrics ? 0.34 : 0.44))
-                }
-                LinearGradient(stops: [
-                    .init(color: surface.opacity(0.32), location: 0),
-                    .init(color: surface.opacity(0.13), location: 0.25),
-                    .init(color: surface.opacity(0.52), location: 0.68),
-                    .init(color: surface.opacity(0.76), location: 1),
-                ], startPoint: .top, endPoint: .bottom)
-            }
-            .frame(width: space.size.width, height: space.size.height)
-            .clipped()
-        }
-        .accessibilityHidden(true)
+        DeckArtworkBackdrop(image: deck.cover, dimmed: lyrics && !reduceTransparency,
+                            hiddenImage: lyrics && reduceTransparency)
     }
 
     private func scrollToLyric(_ line: Int?, using reader: ScrollViewProxy) {
@@ -1033,13 +1010,9 @@ struct DeckNowPlaying: View {
     }
 
     private func transport(_ title: String, _ icon: String, _ op: String, primary: Bool = false, compact: Bool = false) -> some View {
-        Button(title, systemImage: icon) { Task { await deck.send(DeckCommand(op: op)) } }
-            .labelStyle(.iconOnly)
-            .font(.system(size: primary ? 34 : 24, weight: .semibold))
-            .frame(maxWidth: .infinity)
-            .frame(height: compact ? 48 : 58)
-            .contentShape(Rectangle())
-            .buttonStyle(.plain)
+        DeckTransportButton(title: title, icon: icon, primary: primary, compact: compact) {
+            Task { await deck.send(DeckCommand(op: op)) }
+        }
     }
 
     private func time(_ milliseconds: Int) -> String {
@@ -1063,7 +1036,61 @@ struct DeckNowPlaying: View {
     }
 }
 
-private struct DeckSliderTrack: View {
+struct DeckArtworkBackdrop: View {
+    let image: UIImage?
+    var dimmed = false
+    var hiddenImage = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let surface = Color(uiColor: .systemBackground)
+        GeometryReader { space in
+            ZStack {
+                surface
+                if let image, !hiddenImage {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: space.size.width, height: space.size.height)
+                        .clipped()
+                        .scaleEffect(1.16)
+                        .blur(radius: dimmed ? 76 : 56)
+                        .saturation(1.05)
+                        .opacity(colorScheme == .dark ? (dimmed ? 0.47 : 0.62) : (dimmed ? 0.34 : 0.44))
+                }
+                LinearGradient(stops: [
+                    .init(color: surface.opacity(0.32), location: 0),
+                    .init(color: surface.opacity(0.13), location: 0.25),
+                    .init(color: surface.opacity(0.52), location: 0.68),
+                    .init(color: surface.opacity(0.76), location: 1),
+                ], startPoint: .top, endPoint: .bottom)
+            }
+            .frame(width: space.size.width, height: space.size.height)
+            .clipped()
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+struct DeckTransportButton: View {
+    let title: String
+    let icon: String
+    var primary = false
+    var compact = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(title, systemImage: icon, action: action)
+            .labelStyle(.iconOnly)
+            .font(.system(size: primary ? 34 : 24, weight: .semibold))
+            .frame(maxWidth: .infinity)
+            .frame(height: compact ? 48 : 58)
+            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+    }
+}
+
+struct DeckSliderTrack: View {
     let progress: Double
     let tracking: Bool
     let fill: Color
@@ -1402,7 +1429,7 @@ private struct DeckQueueView: View {
         } label: {
             HStack(spacing: 12) {
                 DeckLibraryArtwork(deck: deck, path: track.art ?? routes.artPath, fallback: routes.artPath,
-                                   points: 40, pixels: 96)
+                                   points: 40, pixels: DeckLibraryCache.thumbnailSize)
                     .overlay(alignment: .bottomTrailing) {
                         if current {
                             Image(systemName: "speaker.wave.2.fill")

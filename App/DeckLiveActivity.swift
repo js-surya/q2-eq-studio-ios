@@ -20,7 +20,7 @@ final class DeckLiveActivity {
     private var sendingCommand = false
     private var bluetoothUpdate: Task<Void, Never>?
     private var pendingDisconnect: Task<Void, Never>?
-    private var bluetoothArtwork: (path: String, data: Data?)?
+    private var bluetoothArtwork: (path: String, artwork: DeckActivityArtwork?)?
     private var latestSync: (snapshot: Snapshot, foreground: Bool, immediate: Bool)?
     private var syncTask: Task<Void, Never>?
 
@@ -40,23 +40,23 @@ final class DeckLiveActivity {
             }
             let foreground = UIApplication.shared.applicationState != .background
             let path = remote.trackPath
-            let cached = bluetoothArtwork.flatMap { $0.path == path ? $0.data : nil }
+            let cached = bluetoothArtwork.flatMap { $0.path == path ? $0.artwork : nil }
             await enqueueSync(.connected(bluetoothState(remote, artwork: cached)), foreground: foreground)?.value
             guard !Task.isCancelled, remote.connected, let path, remote.trackPath == path,
                   bluetoothArtwork?.path != path,
                   UserDefaults.standard.object(forKey: Self.preferenceKey) as? Bool != false else { return }
             let cover = await deck.bluetoothCover(path: path, pixels: DeckLibraryCache.thumbnailSize)
             guard !Task.isCancelled, remote.connected, remote.trackPath == path else { return }
-            let data = Self.artworkThumbnail(cover)
-            bluetoothArtwork = (path, data)
-            if let data {
+            let stored = DeckActivityArtworkStore.store(cover)
+            bluetoothArtwork = (path, stored)
+            if let stored {
                 let isForeground = UIApplication.shared.applicationState != .background
-                await enqueueSync(.connected(bluetoothState(remote, artwork: data)), foreground: isForeground)?.value
+                await enqueueSync(.connected(bluetoothState(remote, artwork: stored)), foreground: isForeground)?.value
             }
         }
     }
 
-    private func bluetoothState(_ remote: SyncLinkRemote, artwork: Data?) -> DeckActivityAttributes.ContentState {
+    private func bluetoothState(_ remote: SyncLinkRemote, artwork: DeckActivityArtwork?) -> DeckActivityAttributes.ContentState {
         let elapsed = max(0, remote.elapsedSeconds)
         let duration = max(0, remote.durationSeconds)
         let (startDate, endDate) = timerRange(isPlaying: remote.isPlaying, elapsedSeconds: elapsed, durationSeconds: duration)
@@ -73,24 +73,8 @@ final class DeckLiveActivity {
         return (start, start.addingTimeInterval(Double(durationSeconds)))
     }
 
-    static func artworkThumbnail(_ image: UIImage?) -> Data? {
-        guard let image, image.size.width > 0, image.size.height > 0 else { return nil }
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        format.opaque = true
-        // The entire Live Activity payload must fit within 4 KB, including base64 and metadata.
-        for pixels in [72.0, 56.0, 48.0, 36.0] {
-            let size = CGSize(width: pixels, height: pixels)
-            let data = UIGraphicsImageRenderer(size: size, format: format).jpegData(withCompressionQuality: 0.65) { context in
-                let scale = pixels / min(image.size.width, image.size.height)
-                let width = image.size.width * scale, height = image.size.height * scale
-                UIColor.black.setFill()
-                context.fill(CGRect(origin: .zero, size: size))
-                image.draw(in: CGRect(x: (pixels - width) / 2, y: (pixels - height) / 2, width: width, height: height))
-            }
-            if data.count <= 1_900 { return data }
-        }
-        return nil
+    static func artworkThumbnail(_ image: UIImage?) -> DeckActivityArtwork? {
+        DeckActivityArtworkStore.store(image)
     }
 
     func run(_ action: DeckActivityAction, trackID: String?, isBluetooth: Bool?) async throws {
@@ -151,10 +135,10 @@ final class DeckLiveActivity {
                                                             accentHex: Self.accentHex())
             let foreground = UIApplication.shared.applicationState != .background
             await enqueueSync(.connected(state), foreground: foreground)?.value
-            if state.artwork == nil, let path = fresh.track?.art, fresh.track?.title != nil {
+            if state.artwork == nil && state.artworkFile == nil, let path = fresh.track?.art, fresh.track?.title != nil {
                 let media = deck.mediaID
                 let data = try? await client.artwork(path, size: DeckLibraryCache.thumbnailSize)
-                let artwork = Self.artworkThumbnail(data.flatMap { UIImage(data: $0) })
+                let artwork = DeckActivityArtworkStore.store(data.flatMap { UIImage(data: $0) })
                 guard !Task.isCancelled, deck.wifiLink == link, deck.mediaID == media, let artwork else { return }
                 deck.rememberActivityArtwork(artwork, for: media)
                 let refreshedPlaying = deck.playback?.status == "playing"

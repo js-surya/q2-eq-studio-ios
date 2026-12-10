@@ -13,7 +13,7 @@ struct DeckBluetoothNowPlaying: View {
     private var remote: SyncLinkRemote { deck.syncLink }
 
     private enum Layout {
-        case single(maxWidth: CGFloat, maxCover: CGFloat?)
+        case single(widePortrait: Bool)
         case sideBySide(leftWidth: CGFloat, gap: CGFloat)
         case stacked(topHeight: CGFloat, gap: CGFloat)
     }
@@ -21,34 +21,40 @@ struct DeckBluetoothNowPlaying: View {
     var body: some View {
         NavigationStack {
             GeometryReader { space in
-                layoutContent(for: layout(in: space), size: space.size)
-            }
-            .background {
-                if let cover {
-                    GeometryReader { space in
-                        Image(uiImage: cover)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: space.size.width, height: space.size.height)
-                            .clipped()
-                            .blur(radius: 48)
-                            .overlay(.background.opacity(0.8))
-                    }
-                    .ignoresSafeArea()
-                    .accessibilityHidden(true)
+                if remote.trackTitle != nil {
+                    layoutContent(for: layout(in: space), size: space.size)
                 } else {
-                    LinearGradient(colors: [deckAccent.opacity(0.22), Color.groupedBackgroundBase],
-                                   startPoint: .top, endPoint: .bottom)
-                        .ignoresSafeArea()
-                        .accessibilityHidden(true)
+                    ContentUnavailableView("Nothing Playing", systemImage: "play.circle",
+                                           description: Text("Choose a song from your Q2 or cached library."))
                 }
             }
-            .navigationTitle("SyncLink")
+            .background {
+                DeckArtworkBackdrop(image: cover)
+                    .ignoresSafeArea()
+            }
+            .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close Player", systemImage: "chevron.down") { dismiss() }
                         .labelStyle(.iconOnly)
+                }
+                ToolbarItem(placement: .principal) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "antenna.radiowaves.left.and.right")
+                            .foregroundStyle(deckAccent)
+                        Text("SyncLink")
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.caption.weight(.semibold))
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("Connected via SyncLink")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Library", systemImage: "music.note.house") { dismiss() }
+                        .labelStyle(.iconOnly)
+                        .tint(deckAccent)
                 }
             }
             .settingsButton()
@@ -69,9 +75,7 @@ struct DeckBluetoothNowPlaying: View {
     }
 
     private func layout(in space: GeometryProxy) -> Layout {
-        guard Orientations.usesAdaptiveDeckLayout else {
-            return .single(maxWidth: 420, maxCover: nil)
-        }
+        guard Orientations.usesAdaptiveDeckLayout else { return .single(widePortrait: false) }
         if let fold = Orientations.activeInteriorFold(space) {
             if fold.height > fold.width {
                 return .sideBySide(leftWidth: fold.minX, gap: fold.width)
@@ -79,68 +83,80 @@ struct DeckBluetoothNowPlaying: View {
             return .stacked(topHeight: fold.minY, gap: fold.height)
         }
         let window = Orientations.windowSize() ?? space.size
-        if space.size.width >= 700, window.width > window.height * 1.15 {
-            return .sideBySide(leftWidth: (space.size.width * 0.48).rounded(), gap: 24)
+        if space.size.width >= 760, window.width > window.height * 1.15 {
+            return .sideBySide(leftWidth: (space.size.width * 0.5).rounded(), gap: 16)
         }
-        if space.size.width >= 600 {
-            return .single(maxWidth: 480, maxCover: max(220, min(440, space.size.height * 0.48)))
-        }
-        return .single(maxWidth: 420, maxCover: nil)
+        return .single(widePortrait: space.size.width >= 600)
     }
 
     @ViewBuilder private func layoutContent(for layout: Layout, size: CGSize) -> some View {
         switch layout {
-        case let .single(maxWidth, maxCover):
-            ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    coverView(maxSize: maxCover)
-                    detailsAndControls
+        case let .single(widePortrait):
+            VStack(spacing: 0) {
+                GeometryReader { space in
+                    let coverSize = widePortrait
+                        ? min(500, max(0, space.size.width - 44), max(0, space.size.height - 16))
+                        : min(380, max(140, space.size.height * 0.68), max(0, space.size.width - 56))
+                    VStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        coverView(size: coverSize)
+                        Spacer(minLength: 0)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .frame(maxWidth: maxWidth)
-                .padding(24)
-                .frame(maxWidth: .infinity, minHeight: size.height)
+                titles
+                    .frame(maxWidth: 460)
+                    .padding(.horizontal, 28)
+                    .padding(.top, widePortrait ? 8 : 4)
+                controls(compact: false)
+                Spacer(minLength: widePortrait ? 24 : 52)
+                    .frame(maxHeight: widePortrait ? 40 : 68)
             }
-            .scrollBounceBehavior(.basedOnSize)
 
         case let .sideBySide(leftWidth, gap):
             let rightWidth = max(0, size.width - leftWidth - gap)
             HStack(spacing: 0) {
-                coverView(maxSize: max(160, min(440, leftWidth - 48, size.height - 48)))
-                    .frame(width: leftWidth, height: size.height)
-                Color.clear.frame(width: gap).accessibilityHidden(true)
-                ScrollView {
-                    detailsAndControls
-                        .frame(maxWidth: 420)
-                        .padding(24)
-                        .frame(maxWidth: .infinity, minHeight: size.height)
+                GeometryReader { space in
+                    coverView(size: min(440, max(0, space.size.width - 44), max(0, space.size.height - 32)))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .scrollBounceBehavior(.basedOnSize)
+                .frame(width: leftWidth)
+                Color.clear.frame(width: gap).accessibilityHidden(true)
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    titles
+                        .frame(maxWidth: 460)
+                        .padding(.horizontal, 28)
+                    controls(compact: true)
+                    Spacer(minLength: 0)
+                }
                 .frame(width: rightWidth)
             }
 
         case let .stacked(topHeight, gap):
-            let bottomHeight = max(0, size.height - topHeight - gap)
             VStack(spacing: 0) {
-                coverView(maxSize: max(140, min(360, size.width - 56, topHeight - 24)))
-                    .frame(maxWidth: .infinity)
-                    .frame(height: topHeight)
-                Color.clear.frame(height: gap).accessibilityHidden(true)
-                ScrollView {
-                    detailsAndControls
-                        .frame(maxWidth: 440)
-                        .padding(.horizontal, 24)
-                        .padding(.vertical, 16)
-                        .frame(maxWidth: .infinity, minHeight: bottomHeight)
+                GeometryReader { space in
+                    coverView(size: max(0, min(320, space.size.width - 44, space.size.height - 22)))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .scrollBounceBehavior(.basedOnSize)
+                .frame(height: topHeight)
+                Color.clear.frame(height: gap).accessibilityHidden(true)
+                VStack(spacing: 0) {
+                    titles
+                        .frame(maxWidth: 420)
+                        .padding(.horizontal, 28)
+                        .padding(.top, 6)
+                    controls(compact: true)
+                    Spacer(minLength: 0)
+                }
             }
         }
     }
 
-    private func coverView(maxSize: CGFloat?) -> some View {
-        DeckCover(image: cover, radius: 24)
-            .frame(maxWidth: maxSize ?? .infinity, maxHeight: maxSize ?? .infinity)
-            .shadow(color: .black.opacity(0.18), radius: 24, y: 12)
+    private func coverView(size: CGFloat) -> some View {
+        DeckCover(image: cover)
+            .frame(width: max(0, size), height: max(0, size))
+            .shadow(color: .black.opacity(0.24), radius: 22, y: 12)
     }
 
     private var matchedTrack: DeckLibrary.Track? {
@@ -160,25 +176,28 @@ struct DeckBluetoothNowPlaying: View {
             ?? activeLibrary.artist(matching: remote.trackArtist ?? "")?.id
     }
 
-    private var detailsAndControls: some View {
+    private var titles: some View {
         let activeLibrary = library ?? cachedLibrary
         let albumTitle = matchedTrack.flatMap { track in
             activeLibrary?.albums.indices.contains(track.al) == true ? activeLibrary?.albums[track.al].title : nil
         }
-        return VStack(alignment: .leading, spacing: 24) {
-            VStack(alignment: .leading, spacing: 5) {
+        let canNavigate = onNavigate != nil && (albumRouteID != nil || artistRouteID != nil)
+        return HStack(alignment: .top, spacing: 8) {
+            VStack(alignment: .leading, spacing: 4) {
                 Button {
                     if let albumID = albumRouteID {
                         dismiss()
                         onNavigate?(.album(albumID))
                     }
                 } label: {
-                    Marquee(text: remote.trackTitle ?? "Nothing Playing", font: .title2.bold())
-                        .foregroundStyle(.primary)
-                        .contentShape(Rectangle())
+                    Text(remote.trackTitle ?? "Nothing Playing")
+                        .font(.system(.title2, weight: .semibold))
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
                 }
                 .buttonStyle(.plain)
                 .disabled(albumRouteID == nil || onNavigate == nil)
+                .accessibilityAddTraits(.isHeader)
 
                 if let artist = remote.trackArtist, !artist.isEmpty {
                     Button {
@@ -198,55 +217,100 @@ struct DeckBluetoothNowPlaying: View {
                     .disabled((artistRouteID == nil && albumRouteID == nil) || onNavigate == nil)
                 }
 
-                Label(albumTitle.map { "Bluetooth · \($0)" } ?? "Bluetooth · SyncLink",
-                      systemImage: "antenna.radiowaves.left.and.right")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-
-            if remote.durationSeconds > 0 {
-                let elapsed = min(remote.elapsedSeconds, remote.durationSeconds)
-                VStack(spacing: 6) {
-                    ProgressView(value: Double(elapsed), total: Double(remote.durationSeconds))
-                        .tint(deckAccent)
-                        .accessibilityLabel("Playback position")
-                    HStack {
-                        Text(time(elapsed))
-                        Spacer()
-                        Text(time(remote.durationSeconds))
+                if let albumTitle, !albumTitle.isEmpty {
+                    Button {
+                        if let albumID = albumRouteID {
+                            dismiss()
+                            onNavigate?(.album(albumID))
+                        }
+                    } label: {
+                        Marquee(text: albumTitle, font: .caption)
+                            .foregroundStyle(.tertiary)
+                            .contentShape(Rectangle())
                     }
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .buttonStyle(.plain)
+                    .disabled(albumRouteID == nil || onNavigate == nil)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-            HStack(spacing: 24) {
-                control("Previous Track", symbol: "backward.fill") {
-                    remote.skip(forward: false)
+            if canNavigate {
+                Menu {
+                    if let albumID = albumRouteID {
+                        Button {
+                            dismiss()
+                            onNavigate?(.album(albumID))
+                        } label: {
+                            Label("Go to Album", systemImage: "square.stack")
+                            if let albumTitle, !albumTitle.isEmpty { Text(albumTitle) }
+                        }
+                    }
+                    if let artistID = artistRouteID {
+                        Button {
+                            dismiss()
+                            onNavigate?(.artist(artistID))
+                        } label: {
+                            Label("Go to Artist", systemImage: "person")
+                            if let artist = remote.trackArtist, !artist.isEmpty { Text(artist) }
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 34, height: 34)
+                        .background(.fill.tertiary, in: .circle)
+                        .frame(width: 40, height: 40)
+                        .contentShape(Rectangle())
                 }
-                control(remote.isPlaying ? "Pause" : "Play", symbol: remote.isPlaying ? "pause.fill" : "play.fill",
-                        primary: true) {
-                    remote.togglePlayback()
-                }
-                control("Next Track", symbol: "forward.fill") {
-                    remote.skip(forward: true)
-                }
+                .accessibilityLabel("More for \(remote.trackTitle ?? "track")")
             }
-            .frame(maxWidth: .infinity)
-            .disabled(remote.trackTitle == nil)
         }
     }
 
-    private func control(_ title: String, symbol: String, primary: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: primary ? 28 : 20, weight: .semibold))
-                .frame(width: primary ? 72 : 54, height: primary ? 72 : 54)
-                .contentShape(.circle)
+    private func controls(compact: Bool) -> some View {
+        let duration = max(0, remote.durationSeconds)
+        let elapsed = duration > 0 ? min(max(0, remote.elapsedSeconds), duration) : max(0, remote.elapsedSeconds)
+        let progress = duration > 0 ? Double(elapsed) / Double(duration) : 0
+        return VStack(spacing: compact ? 2 : 4) {
+            DeckSliderTrack(progress: progress, tracking: false, fill: .primary.opacity(0.86),
+                            onChange: { _ in }, onEnd: { _ in })
+                .frame(height: 32)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Playback Position")
+                .accessibilityValue(duration > 0 ? "\(time(elapsed)) of \(time(duration))" : time(elapsed))
+                .disabled(true)
+            HStack {
+                Text(time(elapsed))
+                Spacer()
+                Text("−" + time(max(0, duration - elapsed)))
+                    .accessibilityLabel("\(time(max(0, duration - elapsed))) remaining")
+            }
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                DeckTransportButton(title: "Previous Track", icon: "backward.fill", compact: compact) {
+                    remote.skip(forward: false)
+                }
+                DeckTransportButton(title: remote.isPlaying ? "Pause" : "Play",
+                                    icon: remote.isPlaying ? "pause.fill" : "play.fill",
+                                    primary: true, compact: compact) {
+                    remote.togglePlayback()
+                }
+                DeckTransportButton(title: "Next Track", icon: "forward.fill", compact: compact) {
+                    remote.skip(forward: true)
+                }
+            }
+            .frame(maxWidth: 360)
+            .frame(maxWidth: .infinity)
+            .disabled(remote.trackTitle == nil)
         }
-        .buttonStyle(.glassCircle(tint: primary ? deckAccent.opacity(0.28) : nil))
-        .accessibilityLabel(title)
+        .padding(.horizontal, 8)
+        .frame(maxWidth: 476)
+        .padding(.horizontal, 20)
+        .padding(.top, 4)
+        .padding(.bottom, compact ? 4 : 8)
+        .frame(maxWidth: .infinity)
     }
 
     private func time(_ seconds: Int) -> String {

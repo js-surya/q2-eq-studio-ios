@@ -23,15 +23,18 @@ final class DeckSession {
     private(set) var lyrics: DeckLyrics?
     private(set) var lyricsError: String?
     private(set) var cover: UIImage?
-    private(set) var activityArtwork: Data?
+    private(set) var activityArtwork: DeckActivityArtwork?
     private(set) var playbackIssue: String?
     var commandIssue: String?
     private(set) var libraryRevision = UUID()
+    private(set) var reconnectRevision = UUID()
+    private(set) var coverSync: (saved: Int, total: Int)?
     private(set) var scanStatus: DeckLibraryStatus?
     private(set) var scanMessage: String?
     @ObservationIgnored private var scanID = UUID()
     @ObservationIgnored private var bluetoothLibrary: (key: String, library: DeckLibrary)?
     private var scanTask: Task<Void, Never>?
+    private var coverSyncTask: Task<Void, Never>?
     private var anchor = ContinuousClock.now
     private(set) var mediaID = UUID()
 
@@ -74,9 +77,9 @@ final class DeckSession {
         bluetoothLibrary = (link.key, library)
     }
 
-    func rememberActivityArtwork(_ data: Data?, for id: UUID) {
+    func rememberActivityArtwork(_ artwork: DeckActivityArtwork?, for id: UUID) {
         guard mediaID == id else { return }
-        activityArtwork = data
+        activityArtwork = artwork
     }
 
     func disconnect() {
@@ -98,13 +101,17 @@ final class DeckSession {
             bluetoothLibrary = (link.key, library)
         }
         guard let track = library.tracks.first(where: { $0.cardPath == path }) else { return nil }
-        var routes = ["/api/art/track/\(track.id)"]
+        var routes: [String] = ["/api/art/track/\(track.id)"]
         if library.albums.indices.contains(track.al), let album = library.albums[track.al].artworkPath {
             routes.append(album)
         }
-        let thumbnailSize = DeckLibraryCache.thumbnailSize
-        for route in routes {
-            for size in pixels == thumbnailSize ? [pixels] : [pixels, thumbnailSize] {
+        var sizes: [Int] = []
+        for candidate in [pixels, DeckLibraryCache.thumbnailSize, 192, 96] where !sizes.contains(candidate) {
+            sizes.append(candidate)
+        }
+        // Check highest resolution across every route before falling back to legacy 96px thumbnails.
+        for size in sizes {
+            for route in routes {
                 if let data = DeckLibraryCache.cover(route, size: size, for: link, offline: true),
                    let cover = UIImage(data: data) { return cover }
             }
@@ -118,6 +125,9 @@ final class DeckSession {
         scanID = UUID()
         scanTask?.cancel()
         scanTask = nil
+        coverSyncTask?.cancel()
+        coverSyncTask = nil
+        coverSync = nil
         scanStatus = nil
         scanMessage = nil
         output = nil
@@ -187,6 +197,84 @@ final class DeckSession {
         }
     }
 
+    func wakeConnectionIfNeeded() {
+        if wifiLink != nil, !online {
+            reconnectRevision = UUID()
+        }
+    }
+
+    func downloadLibrary(using client: DeckClient) async throws -> (library: DeckLibrary, data: Data) {
+        let box = BackgroundTaskBox(name: "DeckLibraryDownload")
+        defer { box.end() }
+        return try await client.downloadLibrary()
+    }
+
+    func syncAlbumCovers(_ library: DeckLibrary, for client: DeckClient) {
+        let size = DeckLibraryCache.thumbnailSize
+        let missing = library.albums.compactMap(\.artworkPath).filter {
+            !DeckLibraryCache.hasThumbnail($0, for: client.link)
+        }
+        guard !missing.isEmpty, coverSyncTask == nil else { return }
+        let targetKey = client.link.key
+        coverSync = (0, missing.count)
+        let box = BackgroundTaskBox(name: "DeckCoverSync")
+        coverSyncTask = Task { [weak self] in
+            defer {
+                box.end()
+                if let self {
+                    self.coverSync = nil
+                    self.coverSyncTask = nil
+                }
+            }
+            var saved = 0
+            var consecutiveFailures = 0
+            for path in missing {
+                guard let self, !Task.isCancelled, !box.expired, self.wifiLink?.key == targetKey else { return }
+                let outcome = await Self.fetchAndSaveCover(path: path, size: size, client: client)
+                switch outcome {
+                case true:
+                    saved += 1
+                    consecutiveFailures = 0
+                case nil: // 404 / no artwork
+                    saved += 1
+                    consecutiveFailures = 0
+                case false:
+                    consecutiveFailures += 1
+                    if consecutiveFailures >= 6 { return }
+                }
+                self.coverSync = (saved, missing.count)
+                // Pace sequential requests so Q2's single thumbnail worker doesn't hit thumbWait and OOM.
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
+        box.onExpire = { [weak self] in
+            self?.coverSyncTask?.cancel()
+        }
+    }
+
+    private static func fetchAndSaveCover(path: String, size: Int, client: DeckClient) async -> Bool? {
+        if DeckLibraryCache.hasThumbnail(path, for: client.link) { return true }
+        for attempt in 0..<2 {
+            guard !Task.isCancelled else { return false }
+            do {
+                let data = try await client.artwork(path, size: size)
+                if UIImage(data: data) != nil {
+                    DeckLibraryCache.saveCover(data, path: path, size: size, for: client.link)
+                }
+                return true
+            } catch DeckError.missing {
+                return nil
+            } catch is CancellationError {
+                return false
+            } catch {
+                if attempt == 0 {
+                    try? await Task.sleep(for: .milliseconds(250))
+                }
+            }
+        }
+        return false
+    }
+
     func rescanLibrary() {
         guard let client, scanTask == nil else { return }
         let id = UUID()
@@ -236,11 +324,20 @@ final class DeckSession {
         guard let client, let track else { return }
         async let captions: Void = loadLyrics(for: track.id, from: client, generation: generation)
         if let path = track.art {
-            let data = try? await client.artwork(path)
-            if !Task.isCancelled, mediaID == generation {
-                let image = data.flatMap { UIImage(data: $0) }
-                cover = image
-                activityArtwork = DeckLiveActivity.artworkThumbnail(image)
+            if let data = DeckLibraryCache.cover(path, size: DeckLibraryCache.thumbnailSize, for: client.link, offline: false),
+               let cachedCover = UIImage(data: data) {
+                cover = cachedCover
+                activityArtwork = DeckLiveActivity.artworkThumbnail(cachedCover)
+            } else {
+                let data = try? await client.artwork(path, size: DeckLibraryCache.thumbnailSize)
+                if !Task.isCancelled, mediaID == generation {
+                    let image = data.flatMap { UIImage(data: $0) }
+                    if let data, image != nil {
+                        DeckLibraryCache.saveCover(data, path: path, size: DeckLibraryCache.thumbnailSize, for: client.link)
+                    }
+                    cover = image
+                    activityArtwork = DeckLiveActivity.artworkThumbnail(image)
+                }
             }
         }
         await captions
@@ -296,5 +393,30 @@ final class DeckSession {
         } else {
             await playSongs(tracks, startingAt: index)
         }
+    }
+}
+
+@MainActor
+private final class BackgroundTaskBox {
+    private var id = UIBackgroundTaskIdentifier.invalid
+    private(set) var expired = false
+    var onExpire: (() -> Void)?
+
+    init(name: String) {
+        id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.expired = true
+                self.onExpire?()
+                self.end()
+            }
+        }
+    }
+
+    func end() {
+        guard id != .invalid else { return }
+        let ended = id
+        id = .invalid
+        UIApplication.shared.endBackgroundTask(ended)
     }
 }

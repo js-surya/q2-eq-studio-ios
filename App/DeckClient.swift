@@ -446,6 +446,7 @@ struct DeckClient: Sendable {
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
         config.httpCookieStorage = nil
+        config.httpMaximumConnectionsPerHost = 3
         config.timeoutIntervalForRequest = 25
         config.timeoutIntervalForResource = 24 * 60 * 60
         return URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
@@ -650,7 +651,7 @@ struct DeckClient: Sendable {
 }
 
 enum DeckLibraryCache {
-    static let thumbnailSize = 96
+    static let thumbnailSize = 384
     private static let directory = URL.cachesDirectory.appending(path: "Deck Library", directoryHint: .isDirectory)
 
     private static func identity(for link: Q2Link) -> String {
@@ -763,7 +764,7 @@ enum DeckLibraryCache {
             guard let values = try? file.resourceValues(forKeys: keys), let size = values.fileSize else { return nil }
             return (file, size, values.contentModificationDate ?? .distantPast)
         }
-        let limit = 32 * 1_024 * 1_024
+        let limit = 96 * 1_024 * 1_024
         var total = entries.reduce(0) { $0 + $1.size }
         guard total > limit else { return }
         for entry in entries.sorted(by: { $0.date < $1.date }) {

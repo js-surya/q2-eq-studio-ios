@@ -20,30 +20,30 @@ struct DeckActivityWidget: Widget {
 
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: DeckActivityAttributes.self) { context in
-            panel(context, artworkSize: 48)
+            panel(context, artworkSize: 54, isLockScreen: true)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 14)
                 .background {
                     LinearGradient(
-                        colors: [accentColor(context).opacity(0.18), .clear],
+                        colors: [accentColor(context).opacity(0.08), .clear],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
                 }
-                .activityBackgroundTint(.black.opacity(0.7))
+                .activityBackgroundTint(.clear)
                 .activitySystemActionForegroundColor(.white)
                 .widgetURL(deckURL)
         } dynamicIsland: { context in
             let accent = accentColor(context)
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.bottom) {
-                    panel(context, artworkSize: 46, spacing: 10)
+                    panel(context, artworkSize: 46, spacing: 10, isLockScreen: false)
                         .padding(.horizontal, 12)
                         .padding(.bottom, 6)
                 }
             } compactLeading: {
                 if context.state.title != nil {
-                    artwork(context, size: 22)
+                    artwork(context, size: 22, isLockScreen: false)
                         .accessibilityLabel("Q2 Studio")
                 } else {
                     Image(systemName: "ipod")
@@ -51,9 +51,9 @@ struct DeckActivityWidget: Widget {
                         .accessibilityLabel("Q2 Studio")
                 }
             } compactTrailing: {
-                statusIcon(context, accent: accent)
+                statusIcon(context, accent: accent, isLockScreen: false)
             } minimal: {
-                statusIcon(context, accent: accent)
+                statusIcon(context, accent: accent, isLockScreen: false)
             }
             .keylineTint(accent)
             .widgetURL(deckURL)
@@ -61,100 +61,113 @@ struct DeckActivityWidget: Widget {
     }
 
     private func panel(_ context: ActivityViewContext<DeckActivityAttributes>,
-                       artworkSize: CGFloat, spacing: CGFloat = 12) -> some View {
+                       artworkSize: CGFloat, spacing: CGFloat = 12,
+                       isLockScreen: Bool) -> some View {
         let accent = accentColor(context)
         return VStack(spacing: spacing) {
             HStack(spacing: 12) {
-                heroArtwork(context, size: artworkSize)
+                heroArtwork(context, size: artworkSize, isLockScreen: isLockScreen)
                     .accessibilityHidden(true)
-                details(context)
+                details(context, isLockScreen: isLockScreen)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 HStack(spacing: 10) {
-                    favouriteButton(context, accent: accent)
-                    statusIcon(context, accent: accent)
+                    favouriteButton(context, accent: accent, isLockScreen: isLockScreen)
+                    if context.state.title == nil {
+                        statusIcon(context, accent: accent, isLockScreen: isLockScreen)
+                    }
                 }
             }
-            progressBar(context, accent: accent)
-            transportBar(context)
+            progressBar(context, accent: accent, isLockScreen: isLockScreen)
+            transportBar(context, isLockScreen: isLockScreen)
         }
     }
 
     @ViewBuilder
-    private func heroArtwork(_ context: ActivityViewContext<DeckActivityAttributes>, size: CGFloat) -> some View {
+    private func heroArtwork(_ context: ActivityViewContext<DeckActivityAttributes>, size: CGFloat,
+                             isLockScreen: Bool) -> some View {
+        let surface: Color = isLockScreen ? .primary : .white
         if context.state.title != nil {
-            artwork(context, size: size)
+            artwork(context, size: size, isLockScreen: isLockScreen)
         } else {
             Image(systemName: "ipod")
                 .font(.system(size: size * 0.44, weight: .semibold))
                 .foregroundStyle(accentColor(context))
                 .frame(width: size, height: size)
-                .background(.white.opacity(0.12), in: .rect(cornerRadius: size * 0.24, style: .continuous))
+                .background(surface.opacity(0.12), in: .rect(cornerRadius: size * 0.22, style: .continuous))
                 .overlay {
-                    RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
-                        .strokeBorder(.white.opacity(0.16), lineWidth: 0.5)
+                    RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
+                        .strokeBorder(surface.opacity(0.18), lineWidth: 0.5)
                 }
         }
     }
 
-    private func artwork(_ context: ActivityViewContext<DeckActivityAttributes>, size: CGFloat) -> some View {
-        let radius = max(5, size * 0.24)
+    private func artwork(_ context: ActivityViewContext<DeckActivityAttributes>, size: CGFloat,
+                         isLockScreen: Bool) -> some View {
+        let radius = max(5, size * 0.22)
+        let surface: Color = isLockScreen ? .primary : .white
         return Group {
-            if let data = context.state.artwork, let image = UIImage(data: data) {
+            if let image = DeckActivityArtworkStore.load(file: context.state.artworkFile,
+                                                         data: context.state.artwork,
+                                                         maxPixels: ceil(size * 3)) {
                 Image(uiImage: image).resizable().scaledToFill().privacySensitive()
             } else {
                 Image(systemName: "music.note")
                     .font(.system(size: size * 0.4, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.7))
+                    .foregroundStyle(surface.opacity(0.72))
                     .frame(width: size, height: size)
-                    .background(.white.opacity(0.12))
+                    .background(surface.opacity(0.12))
             }
         }
         .frame(width: size, height: size)
         .clipShape(.rect(cornerRadius: radius, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .strokeBorder(.white.opacity(0.18), lineWidth: 0.5)
+                .strokeBorder(surface.opacity(0.22), lineWidth: 0.5)
         }
     }
 
-    private func details(_ context: ActivityViewContext<DeckActivityAttributes>) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+    private func details(_ context: ActivityViewContext<DeckActivityAttributes>, isLockScreen: Bool) -> some View {
+        let primary: Color = isLockScreen ? .primary : .white
+        let titleFont: Font = isLockScreen ? .callout.weight(.semibold) : .subheadline.weight(.semibold)
+        let subtitleFont: Font = isLockScreen ? .footnote : .caption
+        return VStack(alignment: .leading, spacing: 2) {
             if let title = context.state.title {
                 Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
+                    .font(titleFont)
+                    .foregroundStyle(primary)
                     .lineLimit(1)
                     .privacySensitive()
                 if let artist = context.state.artist, !artist.isEmpty {
                     Text(artist)
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.68))
+                        .font(subtitleFont)
+                        .foregroundStyle(isLockScreen ? AnyShapeStyle(.secondary) : AnyShapeStyle(.white.opacity(0.68)))
                         .lineLimit(1)
                         .privacySensitive()
                 } else {
                     Text(context.state.isBluetooth == true ? "SyncLink Bluetooth" : "Q2 Studio")
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.6))
+                        .font(subtitleFont)
+                        .foregroundStyle(isLockScreen ? AnyShapeStyle(.secondary) : AnyShapeStyle(.white.opacity(0.6)))
                         .lineLimit(1)
                 }
             } else {
                 Text("Q2 Connected")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
+                    .font(titleFont)
+                    .foregroundStyle(primary)
                 Text(context.state.isBluetooth == true ? "SyncLink Bluetooth" : "Q2 Studio")
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.68))
+                    .font(subtitleFont)
+                    .foregroundStyle(isLockScreen ? AnyShapeStyle(.secondary) : AnyShapeStyle(.white.opacity(0.68)))
             }
         }
     }
 
     @ViewBuilder
-    private func favouriteButton(_ context: ActivityViewContext<DeckActivityAttributes>, accent: Color) -> some View {
+    private func favouriteButton(_ context: ActivityViewContext<DeckActivityAttributes>, accent: Color,
+                                 isLockScreen: Bool) -> some View {
         if let favourite = context.state.isFavourite, let id = context.state.trackID {
             Button(intent: DeckPlaybackIntent(.favourite, trackID: id, isBluetooth: context.state.isBluetooth)) {
                 Image(systemName: favourite ? "heart.fill" : "heart")
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(favourite ? accent : .white.opacity(0.72))
+                    .foregroundStyle(favourite ? AnyShapeStyle(accent) : (isLockScreen ? AnyShapeStyle(.secondary) : AnyShapeStyle(.white.opacity(0.72))))
                     .frame(width: 34, height: 34)
                     .contentShape(.circle)
             }
@@ -164,13 +177,17 @@ struct DeckActivityWidget: Widget {
     }
 
     @ViewBuilder
-    private func progressBar(_ context: ActivityViewContext<DeckActivityAttributes>, accent: Color) -> some View {
+    private func progressBar(_ context: ActivityViewContext<DeckActivityAttributes>, accent: Color,
+                             isLockScreen: Bool) -> some View {
+        let timeColor = isLockScreen ? AnyShapeStyle(.secondary) : AnyShapeStyle(.white.opacity(0.55))
+        let activeTint: Color = isLockScreen ? .primary.opacity(0.88) : accent
+        let pausedTint: Color = isLockScreen ? .primary.opacity(0.62) : accent.opacity(0.75)
         if context.state.title != nil {
             if context.state.isPlaying, let start = context.state.startDate, let end = context.state.endDate, end > start {
                 HStack(spacing: 8) {
                     Text(timerInterval: start...end, countsDown: false)
                         .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.55))
+                        .foregroundStyle(timeColor)
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
                         .frame(width: 40, alignment: .leading)
@@ -180,14 +197,15 @@ struct DeckActivityWidget: Widget {
                         EmptyView()
                     }
                     .progressViewStyle(.linear)
+                    .scaleEffect(y: isLockScreen ? 1.35 : 1.0, anchor: .center)
                     .frame(maxWidth: .infinity)
-                    .tint(accent)
+                    .tint(activeTint)
                     HStack(spacing: 0) {
                         Text("-")
                         Text(timerInterval: start...end, countsDown: true)
                     }
                     .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.55))
+                    .foregroundStyle(timeColor)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
                     .frame(width: 46, alignment: .trailing)
@@ -199,16 +217,17 @@ struct DeckActivityWidget: Widget {
                 HStack(spacing: 8) {
                     Text(formatTime(clamped))
                         .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.55))
+                        .foregroundStyle(timeColor)
                         .lineLimit(1)
                         .layoutPriority(1)
                     ProgressView(value: Double(clamped), total: Double(duration))
                         .progressViewStyle(.linear)
+                        .scaleEffect(y: isLockScreen ? 1.35 : 1.0, anchor: .center)
                         .frame(maxWidth: .infinity)
-                        .tint(accent.opacity(0.75))
+                        .tint(pausedTint)
                     Text("-\(formatTime(remaining))")
                         .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.55))
+                        .foregroundStyle(timeColor)
                         .lineLimit(1)
                         .layoutPriority(1)
                 }
@@ -221,30 +240,32 @@ struct DeckActivityWidget: Widget {
     }
 
     @ViewBuilder
-    private func transportBar(_ context: ActivityViewContext<DeckActivityAttributes>) -> some View {
+    private func transportBar(_ context: ActivityViewContext<DeckActivityAttributes>, isLockScreen: Bool) -> some View {
+        let primary: Color = isLockScreen ? .primary : .white
         if context.state.title != nil {
             HStack(spacing: 0) {
                 control("Previous Track", symbol: "backward.fill", action: .prev,
-                        isBluetooth: context.state.isBluetooth)
+                        isBluetooth: context.state.isBluetooth, tint: primary)
                 control(
                     context.state.isPlaying ? "Pause" : "Play",
                     symbol: context.state.isPlaying ? "pause.fill" : "play.fill",
                     action: .toggle,
                     primary: true,
-                    isBluetooth: context.state.isBluetooth
+                    isBluetooth: context.state.isBluetooth,
+                    tint: primary
                 )
                 control("Next Track", symbol: "forward.fill", action: .next,
-                        isBluetooth: context.state.isBluetooth)
+                        isBluetooth: context.state.isBluetooth, tint: primary)
             }
             .frame(maxWidth: .infinity)
         } else {
             Button(intent: DeckPlaybackIntent(.disconnect, isBluetooth: context.state.isBluetooth)) {
                 Label("Disconnect", systemImage: "link.badge.minus")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(primary)
                     .frame(maxWidth: .infinity, minHeight: 38)
-                    .background(.white.opacity(0.14), in: .capsule)
-                    .overlay { Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5) }
+                    .background(primary.opacity(0.14), in: .capsule)
+                    .overlay { Capsule().strokeBorder(primary.opacity(0.18), lineWidth: 0.5) }
                     .contentShape(.capsule)
             }
             .buttonStyle(.plain)
@@ -252,11 +273,11 @@ struct DeckActivityWidget: Widget {
     }
 
     private func control(_ title: String, symbol: String, action: DeckActivityAction, primary: Bool = false,
-                         isBluetooth: Bool? = nil) -> some View {
+                         isBluetooth: Bool? = nil, tint: Color = .white) -> some View {
         Button(intent: DeckPlaybackIntent(action, isBluetooth: isBluetooth)) {
             Image(systemName: symbol)
                 .font(.system(size: primary ? 26 : 19, weight: .semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(tint)
                 .frame(maxWidth: .infinity, minHeight: 40)
                 .contentShape(Rectangle())
         }
@@ -264,7 +285,8 @@ struct DeckActivityWidget: Widget {
         .accessibilityLabel(title)
     }
 
-    private func statusIcon(_ context: ActivityViewContext<DeckActivityAttributes>, accent: Color) -> some View {
+    private func statusIcon(_ context: ActivityViewContext<DeckActivityAttributes>, accent: Color,
+                            isLockScreen: Bool) -> some View {
         let symbol: String
         let label: String
         if context.state.title == nil {
@@ -278,23 +300,28 @@ struct DeckActivityWidget: Widget {
             label = "Paused on Q2"
         }
         return Image(systemName: symbol)
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(accent)
+            .font(.system(size: isLockScreen ? 15 : 13, weight: .semibold))
+            .foregroundStyle(isLockScreen ? AnyShapeStyle(.secondary) : AnyShapeStyle(accent))
             .accessibilityLabel(label)
     }
 
     private func accentColor(_ context: ActivityViewContext<DeckActivityAttributes>) -> Color {
+        let fallback = Color(red: 0.431, green: 0.643, blue: 1.0)
         guard let hex = context.state.accentHex?.trimmingCharacters(in: .whitespacesAndNewlines) else {
-            return Color(red: 0.431, green: 0.643, blue: 1.0)
+            return fallback
         }
         let cleaned = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
         guard cleaned.count == 6, let value = Int(cleaned, radix: 16) else {
-            return Color(red: 0.431, green: 0.643, blue: 1.0)
+            return fallback
         }
-        let r = Double((value >> 16) & 0xff) / 255.0
-        let g = Double((value >> 8) & 0xff) / 255.0
-        let b = Double(value & 0xff) / 255.0
-        return Color(red: r, green: g, blue: b)
+        let r = Double((value >> 16) & 0xff)
+        let g = Double((value >> 8) & 0xff)
+        let b = Double(value & 0xff)
+        // Match BandColor.q2Accent: ignore neutral greys and very dark colours that vanish on Dynamic Island.
+        guard max(r, g, b) - min(r, g, b) > 14, max(r, g, b) >= 64 else {
+            return fallback
+        }
+        return Color(red: r / 255.0, green: g / 255.0, blue: b / 255.0)
     }
 }
 

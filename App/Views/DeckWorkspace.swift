@@ -12,6 +12,7 @@ struct DeckWorkspace: View {
     @State private var navigation = DeckLibraryNavigation()
     @State private var libraryPlayer: LibraryPlayer?
     @State private var openedNowPlaying = false
+    @State private var hidesLibraryBar = false
 
     private enum LibraryPlayer: Hashable, Identifiable {
         case wifi, bluetooth
@@ -75,8 +76,9 @@ struct DeckWorkspace: View {
                 .settingsButton()
                 .environment(\.deckNavigation, navigation)
         }
+        .onPreferenceChange(HidesDeckLibraryBarKey.self) { hidesLibraryBar = $0 }
         .safeAreaBar(edge: .bottom, spacing: 0) {
-            if !deck.online || deck.track != nil {
+            if !hidesLibraryBar && (!deck.online || deck.track != nil) {
                 libraryBar(fromLibrarySheet: presented)
                     .frame(minHeight: 48)
                     .glassEffect(.regular.tint(Color(uiColor: .systemBackground).opacity(0.35)), in: .capsule)
@@ -110,46 +112,7 @@ struct DeckWorkspace: View {
 
     @ViewBuilder private func libraryBar(fromLibrarySheet: Bool) -> some View {
         if deck.syncLink.connected {
-            HStack(spacing: 8) {
-                Button {
-                    libraryPlayer = .bluetooth
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "antenna.radiowaves.left.and.right")
-                            .foregroundStyle(deckAccent)
-                            .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(deck.syncLink.trackTitle ?? "Q2 connected")
-                                .font(.footnote.weight(.semibold))
-                                .lineLimit(1)
-                            Text(deck.syncLink.playRequest == nil ? "Bluetooth" : "Finding track on Q2…")
-                                .font(.caption2).foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .frame(minHeight: 48)
-                    .contentShape(Rectangle())
-                }
-                .accessibilityLabel("Open Now Playing")
-                .accessibilityValue(deck.syncLink.trackTitle ?? "Q2 connected over Bluetooth")
-                Button("Previous Track", systemImage: "backward.fill") {
-                    deck.syncLink.skip(forward: false)
-                }
-                .labelStyle(.iconOnly)
-                .frame(minWidth: 44, minHeight: 44)
-                Button(deck.syncLink.isPlaying ? "Pause" : "Play",
-                       systemImage: deck.syncLink.isPlaying ? "pause.fill" : "play.fill") {
-                    deck.syncLink.togglePlayback()
-                }
-                .labelStyle(.iconOnly)
-                .frame(minWidth: 44, minHeight: 44)
-                Button("Next Track", systemImage: "forward.fill") { deck.syncLink.skip(forward: true) }
-                    .labelStyle(.iconOnly)
-                    .frame(minWidth: 44, minHeight: 44)
-            }
-            .padding(.leading, 14)
-            .padding(.trailing, 4)
-            .buttonStyle(.plain)
+            DeckBluetoothMiniPlayer(deck: deck) { libraryPlayer = .bluetooth }
         } else if !deck.online {
             Button {
                 openPairing(fromLibrarySheet: fromLibrarySheet)
@@ -245,6 +208,80 @@ struct DeckMiniPlayer: View {
     }
 }
 
+private struct DeckBluetoothMiniPlayer: View {
+    let deck: DeckSession
+    let open: () -> Void
+    @Environment(\.deckAccent) private var deckAccent
+    @State private var cover: UIImage?
+
+    private var remote: SyncLinkRemote { deck.syncLink }
+
+    private var subtitle: String {
+        if remote.playRequest != nil { return "Finding track on Q2…" }
+        if let artist = remote.trackArtist, !artist.isEmpty { return artist }
+        return "SyncLink"
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Button(action: open) {
+                HStack(spacing: 9) {
+                    if remote.trackTitle != nil {
+                        DeckCover(image: cover, radius: 7).frame(width: 34, height: 34)
+                    } else {
+                        Image(systemName: "antenna.radiowaves.left.and.right")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(deckAccent)
+                            .frame(width: 34, height: 34)
+                            .background(.quaternary.opacity(0.6), in: .rect(cornerRadius: 7, style: .continuous))
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(remote.trackTitle ?? "Q2 connected")
+                            .font(.footnote.weight(.semibold))
+                            .lineLimit(1)
+                        Text(subtitle)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.leading, 10)
+                .frame(minHeight: 48)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Open Now Playing")
+            .accessibilityValue(remote.trackTitle ?? "Q2 connected over SyncLink")
+            Button("Previous Track", systemImage: "backward.fill") { remote.skip(forward: false) }
+                .labelStyle(.iconOnly)
+                .font(.subheadline.weight(.semibold))
+                .frame(width: 40, height: 44)
+                .contentShape(Rectangle())
+            Button(remote.isPlaying ? "Pause" : "Play",
+                   systemImage: remote.isPlaying ? "pause.fill" : "play.fill") {
+                remote.togglePlayback()
+            }
+            .labelStyle(.iconOnly)
+            .font(.subheadline.weight(.semibold))
+            .frame(width: 40, height: 44)
+            .contentShape(Rectangle())
+            Button("Next Track", systemImage: "forward.fill") { remote.skip(forward: true) }
+                .labelStyle(.iconOnly)
+                .font(.subheadline.weight(.semibold))
+                .frame(width: 40, height: 44)
+                .contentShape(Rectangle())
+                .padding(.trailing, 4)
+        }
+        .buttonStyle(.plain)
+        .task(id: "\(deck.savedLink?.key ?? "")|\(remote.trackPath ?? "")") {
+            cover = nil
+            guard let path = remote.trackPath else { return }
+            let image = await deck.bluetoothCover(path: path, pixels: 120)
+            if !Task.isCancelled, remote.trackPath == path { cover = image }
+        }
+    }
+}
+
 private struct DeckPairing: View {
     let deck: DeckSession
     @Environment(\.dismiss) private var dismiss
@@ -278,40 +315,20 @@ private struct DeckPairing: View {
                         TextField("Address or QR link", text: $address)
                             .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                         SecureField("PIN", text: $pin).keyboardType(.numberPad)
+                        if DataScannerViewController.isSupported {
+                            Button("Scan Deck's Code", systemImage: "qrcode.viewfinder") {
+                                scanError = nil
+                                scanning = true
+                            }
+                            .disabled(connection != nil)
+                        }
+                        if let error { Text(error).foregroundStyle(.secondary) }
+                        if connection != nil { ProgressView() }
                     } footer: {
                         Text("Use the address and PIN shown in Deck on your Q2.")
                     }
-                    if DataScannerViewController.isSupported {
-                        Button("Scan Deck's Code", systemImage: "qrcode.viewfinder") {
-                            scanError = nil
-                            scanning = true
-                        }
-                        .disabled(connection != nil)
-                    }
-                    if let error { Text(error).foregroundStyle(.secondary) }
-                    if connection != nil { ProgressView() }
                     Section {
-                        if deck.syncLink.connected {
-                            LabeledContent("Status", value: deck.syncLink.status)
-                            Button("Disconnect Bluetooth", systemImage: "link.badge.minus") {
-                                deck.syncLink.disconnect()
-                            }
-                        } else {
-                            if deck.syncLink.canReconnectLast {
-                                Button("Reconnect to \(deck.syncLink.lastDeviceName ?? "Saved Q2")",
-                                       systemImage: "arrow.clockwise") {
-                                    deck.syncLink.reconnectLastDevice()
-                                }
-                            }
-                            Button("Find Nearby Q2", systemImage: "antenna.radiowaves.left.and.right") {
-                                deck.syncLink.scan()
-                            }
-                            .disabled(deck.syncLink.scanning)
-                            ForEach(deck.syncLink.devices) { device in
-                                Button(device.name, systemImage: "ipod") { deck.syncLink.connect(to: device) }
-                            }
-                            Text(deck.syncLink.status).font(.footnote).foregroundStyle(.secondary)
-                        }
+                        SyncLinkConnectionRows(syncLink: deck.syncLink)
                     } header: {
                         Text("Bluetooth SyncLink")
                     } footer: {
@@ -487,7 +504,6 @@ struct DeckLibraryView: View {
     @State private var hasMixtape = false
     @State private var error: String?
     @State private var retry = 0
-    @State private var coverSync: (saved: Int, total: Int)?
     @AppStorage("deck.albums.sort") private var albumSort = DeckLibrary.AlbumSort.artist
     @AppStorage("deck.songs.sort") private var songSort = DeckLibrary.SongSort.title
 
@@ -635,7 +651,7 @@ struct DeckLibraryView: View {
         return ScrollViewReader { proxy in
             List {
                 Group {
-                    if deck.online, let coverSync {
+                    if deck.online, let coverSync = deck.coverSync {
                         Section {
                             ProgressView("Saving album covers…", value: Double(coverSync.saved), total: Double(coverSync.total))
                                 .font(.footnote)
@@ -727,7 +743,7 @@ struct DeckLibraryView: View {
 
     private func browseHeader(search: String) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            if deck.online, let coverSync {
+            if deck.online, let coverSync = deck.coverSync {
                 ProgressView("Saving album covers…", value: Double(coverSync.saved), total: Double(coverSync.total))
                     .font(.footnote)
             }
@@ -917,7 +933,7 @@ struct DeckLibraryView: View {
         let downloadID = UUID()
         navigation.downloadID = downloadID
         do {
-            let result = try await client.downloadLibrary()
+            let result = try await deck.downloadLibrary(using: client)
             try Task.checkCancellation()
             guard deck.link == client.link, navigation.downloadID == downloadID else { return }
             if !result.library.tracks.isEmpty {
@@ -929,39 +945,11 @@ struct DeckLibraryView: View {
             navigation.catalog = result.library
             deck.rememberLibrary(result.library, for: client.link)
             error = nil
-            await saveAlbumCovers(result.library, from: client)
+            deck.syncAlbumCovers(result.library, for: client)
         }
         catch {
             guard !Task.isCancelled, deck.link == client.link, navigation.downloadID == downloadID else { return }
             self.error = error.localizedDescription
-        }
-    }
-
-    private func saveAlbumCovers(_ library: DeckLibrary, from client: DeckClient) async {
-        guard coverSync == nil else { return }
-        let size = DeckLibraryCache.thumbnailSize
-        let missing = library.albums.compactMap(\.artworkPath).filter {
-            !DeckLibraryCache.hasThumbnail($0, for: client.link)
-        }
-        guard !missing.isEmpty else { return }
-        coverSync = (0, missing.count)
-        defer { coverSync = nil }
-        for (index, path) in missing.enumerated() {
-            guard !Task.isCancelled, deck.online, deck.client?.link == client.link else { return }
-            if !DeckLibraryCache.hasThumbnail(path, for: client.link) {
-                do {
-                    let data = try await client.artwork(path, size: size)
-                    guard !Task.isCancelled, deck.online, deck.client?.link == client.link else { return }
-                    if UIImage(data: data) != nil {
-                        DeckLibraryCache.saveCover(data, path: path, size: size, for: client.link)
-                    }
-                } catch DeckError.missing {
-                    // The album can be removed or its cover can change during the sync.
-                } catch {
-                    return
-                }
-            }
-            coverSync = (index + 1, missing.count)
         }
     }
 }
@@ -1116,7 +1104,8 @@ private struct DeckGenresView: View {
                             let songs = genre.songCount == 1 ? "1 song" : "\(genre.songCount) songs"
                             HStack(spacing: 12) {
                                 if let index = genre.albums.first(where: { library.albums[$0].art == true }) ?? genre.albums.first {
-                                    DeckAlbumArtwork(deck: deck, album: library.albums[index], points: 44, pixels: 96)
+                                    DeckAlbumArtwork(deck: deck, album: library.albums[index], points: 44,
+                                                     pixels: DeckLibraryCache.thumbnailSize)
                                 }
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(genre.name).font(.body.weight(.medium))
@@ -1260,7 +1249,7 @@ private struct DeckAlbumLink: View {
                 .accessibilityElement(children: .combine)
             } else {
                 HStack(spacing: 12) {
-                    DeckAlbumArtwork(deck: deck, album: album, points: 44, pixels: 96)
+                    DeckAlbumArtwork(deck: deck, album: album, points: 44, pixels: DeckLibraryCache.thumbnailSize)
                     titles(album.title, subtitle: subtitle)
                     Spacer(minLength: 0)
                     if showsDisclosure || embeddedDeckLibrary != nil {
@@ -1535,7 +1524,11 @@ private struct DeckAlbumArtwork: View {
 }
 
 struct DeckLibraryArtwork: View {
-    private static let memoryCache = NSCache<NSString, UIImage>()
+    private static let memoryCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 180
+        return cache
+    }()
 
     let deck: DeckSession
     let path: String?
@@ -1565,22 +1558,21 @@ struct DeckLibraryArtwork: View {
         "\(link.key)|\(size)|\(route)" as NSString
     }
 
+    private func candidateSizes() -> [Int] {
+        var sizes: [Int] = []
+        for size in [pixels, DeckLibraryCache.thumbnailSize, 96] where !sizes.contains(size) {
+            sizes.append(size)
+        }
+        return sizes
+    }
+
     private func memoryImage() -> UIImage? {
         guard let link = deck.savedLink, let path else { return nil }
-        if let exact = Self.memoryCache.object(forKey: memoryKey(path, size: pixels, link: link)) {
-            return exact
-        }
-        if pixels > DeckLibraryCache.thumbnailSize,
-           let thumb = Self.memoryCache.object(forKey: memoryKey(path, size: DeckLibraryCache.thumbnailSize, link: link)) {
-            return thumb
-        }
-        if let fallback {
-            if let hit = Self.memoryCache.object(forKey: memoryKey(fallback, size: pixels, link: link)) {
-                return hit
-            }
-            if pixels > DeckLibraryCache.thumbnailSize,
-               let thumb = Self.memoryCache.object(forKey: memoryKey(fallback, size: DeckLibraryCache.thumbnailSize, link: link)) {
-                return thumb
+        for route in [path, fallback].compactMap({ $0 }) {
+            for size in candidateSizes() {
+                if let hit = Self.memoryCache.object(forKey: memoryKey(route, size: size, link: link)) {
+                    return hit
+                }
             }
         }
         return nil
@@ -1599,16 +1591,21 @@ struct DeckLibraryArtwork: View {
             Self.memoryCache.setObject(cover, forKey: memoryKey(route, size: size, link: link))
             return cover
         }
-        if let cover = cached(path, size: pixels) {
-            image = cover
-            return
+        for route in [path, fallback].compactMap({ $0 }) {
+            if let cover = cached(route, size: pixels) {
+                image = cover
+                return
+            }
         }
-        if pixels > DeckLibraryCache.thumbnailSize {
-            image = cached(path, size: DeckLibraryCache.thumbnailSize)
-        }
-        if image == nil, let fallback {
-            image = cached(fallback, size: pixels)
-                ?? (pixels > DeckLibraryCache.thumbnailSize ? cached(fallback, size: DeckLibraryCache.thumbnailSize) : nil)
+        for route in [path, fallback].compactMap({ $0 }) {
+            for size in candidateSizes() where size != pixels {
+                if let legacy = cached(route, size: size) {
+                    image = legacy
+                    if size >= pixels { return }
+                    break
+                }
+            }
+            if image != nil { break }
         }
         guard let client else { return }
         for route in [path, image == nil ? fallback : nil].compactMap({ $0 }) {
@@ -1633,7 +1630,8 @@ private struct DeckSongRow: View {
         let album = library.albums.indices.contains(track.al) ? library.albums[track.al] : nil
         let fallback = album?.artworkPath
         HStack(spacing: 12) {
-            DeckLibraryArtwork(deck: deck, path: "/api/art/track/\(track.id)", fallback: fallback, points: 44, pixels: 96)
+            DeckLibraryArtwork(deck: deck, path: "/api/art/track/\(track.id)", fallback: fallback, points: 44,
+                               pixels: DeckLibraryCache.thumbnailSize)
             VStack(alignment: .leading, spacing: 3) {
                 Text(track.t).font(.body.weight(.medium)).foregroundStyle(.primary).lineLimit(2)
                 if !track.a.isEmpty {
@@ -1671,7 +1669,8 @@ private struct DeckArtistsView: View {
                                 if let index = artist.albumIndices.first(where: { library.albums[$0].art == true })
                                     ?? artist.albumIndices.first(where: { library.albums[$0].art != false })
                                     ?? artist.albumIndices.first {
-                                    DeckAlbumArtwork(deck: deck, album: library.albums[index], points: 44, pixels: 96)
+                                    DeckAlbumArtwork(deck: deck, album: library.albums[index], points: 44,
+                                                     pixels: DeckLibraryCache.thumbnailSize)
                                         .clipShape(.circle)
                                 }
                                 VStack(alignment: .leading, spacing: 3) {
@@ -1731,7 +1730,8 @@ private struct DeckFoldersView: View {
                                                 showsDisclosure: true) {
                                     HStack(spacing: 12) {
                                         if let art = directory.art {
-                                            DeckLibraryArtwork(deck: deck, path: art, points: 44, pixels: 96)
+                                            DeckLibraryArtwork(deck: deck, path: art, points: 44,
+                                                               pixels: DeckLibraryCache.thumbnailSize)
                                         } else {
                                             Image(systemName: "folder.fill")
                                                 .font(.title3)

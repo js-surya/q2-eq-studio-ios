@@ -50,6 +50,11 @@ struct RootView: View {
 
     private var needsEQConnection: Bool { studio.link == nil && !studio.trying }
 
+    private struct DeckFollowKey: Equatable {
+        let link: Q2Link?
+        let revision: UUID
+    }
+
     private struct DeckEQCheck: Equatable {
         let link: Q2Link?
         let active: Bool
@@ -183,7 +188,12 @@ struct RootView: View {
                 .sheet(isPresented: Binding(get: { studio.pasteAsked }, set: { studio.pasteAsked = $0 })) { PasteSheet() }
 
                 .onChange(of: phase) {
-                    if phase == .active { Task { await studio.readState() } } else { studio.storeNow() }
+                    if phase == .active {
+                        Task { await studio.readState() }
+                        deck.wakeConnectionIfNeeded()
+                    } else {
+                        studio.storeNow()
+                    }
                 }
                 .sheet(isPresented: $showSignIn) { SignInForm() }
                 .dropDestination(for: URL.self) { urls, _ in
@@ -205,7 +215,7 @@ struct RootView: View {
         .environment(deck)
         .environment(\.deckAccent, activeDeckAccent)
         .task(id: deck.mediaID) { await deck.loadMedia() }
-        .task(id: deck.wifiLink) {
+        .task(id: DeckFollowKey(link: deck.wifiLink, revision: deck.reconnectRevision)) {
             guard let link = deck.wifiLink else { return }
             await deck.follow(link)
         }
@@ -433,10 +443,12 @@ struct ToastView: View {
 struct ThemePicker: View {
     @AppStorage("eq-studio-theme") private var theme = "system"
     var body: some View {
-        Picker("Theme", selection: $theme) {
+        Picker(selection: $theme) {
             Label("System", systemImage: "circle.lefthalf.filled").tag("system")
             Label("Light", systemImage: "sun.max").tag("light")
             Label("Dark", systemImage: "moon").tag("dark")
+        } label: {
+            Label("Theme", systemImage: "circle.lefthalf.filled")
         }
     }
 }
