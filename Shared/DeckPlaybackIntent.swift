@@ -11,8 +11,10 @@ enum DeckActivityAction: String, AppEnum {
     }
 }
 
-struct DeckPlaybackIntent: LiveActivityIntent {
+struct DeckPlaybackIntent: AudioPlaybackIntent, LiveActivityIntent {
     static var title: LocalizedStringResource { "Control Q2 Deck" }
+    static var supportedModes: IntentModes { .background }
+    static var authenticationPolicy: IntentAuthenticationPolicy { .alwaysAllowed }
 
     @Parameter(title: "Action") var action: DeckActivityAction
     @Parameter(title: "Track ID") var trackID: String?

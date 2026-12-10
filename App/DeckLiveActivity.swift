@@ -24,6 +24,38 @@ final class DeckLiveActivity {
     private var latestSync: (snapshot: Snapshot, foreground: Bool, immediate: Bool)?
     private var syncTask: Task<Void, Never>?
 
+    private init() {
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            Task { @MainActor in
+                await DeckLiveActivity.shared.dismissAllImmediately()
+            }
+            let activities = Activity<DeckActivityAttributes>.activities
+            guard !activities.isEmpty else { return }
+            let done = DispatchSemaphore(value: 0)
+            Task.detached {
+                for item in activities {
+                    await item.end(nil, dismissalPolicy: .immediate, timestamp: .now)
+                }
+                done.signal()
+            }
+            _ = done.wait(timeout: .now() + .milliseconds(400))
+        }
+    }
+
+    func dismissAllImmediately() async {
+        pendingDisconnect?.cancel()
+        pendingDisconnect = nil
+        latestSync = nil
+        activity = nil
+        for item in Activity<DeckActivityAttributes>.activities {
+            await item.end(nil, dismissalPolicy: .immediate, timestamp: .now)
+        }
+    }
+
     private static func accentHex() -> String? {
         UserDefaults.standard.bool(forKey: "deck.follow-q2-accent") ? DeckSession.shared.q2AccentHex : nil
     }
@@ -40,19 +72,25 @@ final class DeckLiveActivity {
             }
             let foreground = UIApplication.shared.applicationState != .background
             let path = remote.trackPath
-            let cached = bluetoothArtwork.flatMap { $0.path == path ? $0.artwork : nil }
-            await enqueueSync(.connected(bluetoothState(remote, artwork: cached)), foreground: foreground)?.value
-            guard !Task.isCancelled, remote.connected, let path, remote.trackPath == path,
-                  bluetoothArtwork?.path != path,
-                  UserDefaults.standard.object(forKey: Self.preferenceKey) as? Bool != false else { return }
-            let cover = await deck.bluetoothCover(path: path, pixels: DeckLibraryCache.thumbnailSize)
-            guard !Task.isCancelled, remote.connected, remote.trackPath == path else { return }
-            let stored = DeckActivityArtworkStore.store(cover)
-            bluetoothArtwork = (path, stored)
-            if let stored {
-                let isForeground = UIApplication.shared.applicationState != .background
-                await enqueueSync(.connected(bluetoothState(remote, artwork: stored)), foreground: isForeground)?.value
+            if remote.trackTitle != nil, remote.durationSeconds <= 0 {
+                // Coalesce track-change metadata (0x0c) with the trailing duration packet (0x0e).
+                try? await Task.sleep(for: .milliseconds(160))
+                guard !Task.isCancelled, remote.connected else { return }
             }
+            let resolvedArtwork: DeckActivityArtwork?
+            if let path, bluetoothArtwork?.path == path {
+                resolvedArtwork = bluetoothArtwork?.artwork
+            } else if let path, UserDefaults.standard.object(forKey: Self.preferenceKey) as? Bool != false {
+                let cover = await deck.bluetoothCover(path: path, pixels: DeckLibraryCache.thumbnailSize)
+                guard !Task.isCancelled, remote.connected, remote.trackPath == path else { return }
+                let stored = DeckActivityArtworkStore.store(cover)
+                bluetoothArtwork = (path, stored)
+                resolvedArtwork = stored
+            } else {
+                resolvedArtwork = nil
+            }
+            let isForeground = foreground || UIApplication.shared.applicationState != .background
+            await enqueueSync(.connected(bluetoothState(remote, artwork: resolvedArtwork)), foreground: isForeground)?.value
         }
     }
 
@@ -79,6 +117,8 @@ final class DeckLiveActivity {
 
     func run(_ action: DeckActivityAction, trackID: String?, isBluetooth: Bool?) async throws {
         guard UserDefaults.standard.object(forKey: Self.preferenceKey) as? Bool != false else { return }
+        let backgroundTask = BackgroundTaskBox(name: "DeckLiveActivityAction")
+        defer { backgroundTask.end() }
         let deck = DeckSession.shared
         let useBluetooth = isBluetooth ?? deck.syncLink.connected
         if action == .disconnect {
@@ -88,13 +128,24 @@ final class DeckLiveActivity {
             return
         }
         if useBluetooth {
-            guard deck.syncLink.connected else { return }
+            if !deck.syncLink.connected {
+                deck.syncLink.autoReconnectIfNeeded()
+                for _ in 0..<30 where !deck.syncLink.connected {
+                    try? await Task.sleep(for: .milliseconds(50))
+                }
+            }
+            guard deck.syncLink.connected else {
+                await enqueueSync(.disconnected, foreground: false, immediate: true)?.value
+                return
+            }
             switch action {
             case .toggle: await deck.syncLink.togglePlayback()?.value
             case .prev: await deck.syncLink.skip(forward: false)?.value
             case .next: await deck.syncLink.skip(forward: true)?.value
             case .disconnect, .favourite: break
             }
+            try? await Task.sleep(for: .milliseconds(250))
+            await bluetoothUpdate?.value
             return
         }
         guard !sendingCommand, let link = deck.wifiLink else { return }
@@ -159,7 +210,7 @@ final class DeckLiveActivity {
             guard !Task.isCancelled, deck.wifiLink == link else { return }
             switch error {
             case is URLError, DeckError.signIn:
-                await enqueueSync(.disconnected, foreground: false)?.value
+                await enqueueSync(.disconnected, foreground: false, immediate: true)?.value
             default:
                 break
             }

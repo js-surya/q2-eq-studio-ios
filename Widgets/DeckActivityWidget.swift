@@ -183,55 +183,62 @@ struct DeckActivityWidget: Widget {
         let activeTint: Color = isLockScreen ? .primary.opacity(0.88) : accent
         let pausedTint: Color = isLockScreen ? .primary.opacity(0.62) : accent.opacity(0.75)
         if context.state.title != nil {
-            if context.state.isPlaying, let start = context.state.startDate, let end = context.state.endDate, end > start {
-                HStack(spacing: 8) {
-                    Text(timerInterval: start...end, countsDown: false)
+            Group {
+                if context.state.isPlaying, let start = context.state.startDate, let end = context.state.endDate, end > start {
+                    HStack(spacing: 8) {
+                        Text(timerInterval: start...end, countsDown: false)
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(timeColor)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .frame(width: 40, alignment: .leading)
+                        ProgressView(timerInterval: start...end, countsDown: false) {
+                            EmptyView()
+                        } currentValueLabel: {
+                            EmptyView()
+                        }
+                        .progressViewStyle(.linear)
+                        .scaleEffect(y: isLockScreen ? 1.35 : 1.0, anchor: .center)
+                        .frame(maxWidth: .infinity)
+                        .tint(activeTint)
+                        HStack(spacing: 0) {
+                            Text("-")
+                            Text(timerInterval: start...end, countsDown: true)
+                        }
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(timeColor)
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
-                        .frame(width: 40, alignment: .leading)
-                    ProgressView(timerInterval: start...end, countsDown: false) {
-                        EmptyView()
-                    } currentValueLabel: {
-                        EmptyView()
+                        .frame(width: 46, alignment: .trailing)
                     }
-                    .progressViewStyle(.linear)
-                    .scaleEffect(y: isLockScreen ? 1.35 : 1.0, anchor: .center)
-                    .frame(maxWidth: .infinity)
-                    .tint(activeTint)
-                    HStack(spacing: 0) {
-                        Text("-")
-                        Text(timerInterval: start...end, countsDown: true)
+                } else {
+                    let duration = max(0, context.state.durationSeconds ?? 0)
+                    let elapsed = duration > 0 ? min(max(0, context.state.elapsedSeconds ?? 0), duration) : 0
+                    let remaining = max(0, duration - elapsed)
+                    HStack(spacing: 8) {
+                        Text(formatTime(elapsed))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(timeColor)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .frame(width: 40, alignment: .leading)
+                        ProgressView(value: Double(elapsed), total: Double(max(1, duration)))
+                            .progressViewStyle(.linear)
+                            .scaleEffect(y: isLockScreen ? 1.35 : 1.0, anchor: .center)
+                            .frame(maxWidth: .infinity)
+                            .tint(pausedTint)
+                        Text("-\(formatTime(remaining))")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(timeColor)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .frame(width: 46, alignment: .trailing)
                     }
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(timeColor)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-                    .frame(width: 46, alignment: .trailing)
-                }
-            } else if let elapsed = context.state.elapsedSeconds, let duration = context.state.durationSeconds,
-                      duration > 0 {
-                let clamped = min(max(0, elapsed), duration)
-                let remaining = max(0, duration - clamped)
-                HStack(spacing: 8) {
-                    Text(formatTime(clamped))
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(timeColor)
-                        .lineLimit(1)
-                        .layoutPriority(1)
-                    ProgressView(value: Double(clamped), total: Double(duration))
-                        .progressViewStyle(.linear)
-                        .scaleEffect(y: isLockScreen ? 1.35 : 1.0, anchor: .center)
-                        .frame(maxWidth: .infinity)
-                        .tint(pausedTint)
-                    Text("-\(formatTime(remaining))")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(timeColor)
-                        .lineLimit(1)
-                        .layoutPriority(1)
+                    .opacity(duration > 0 ? 1 : 0.45)
                 }
             }
+            .contentTransition(.identity)
+            .transaction { $0.animation = nil }
         }
     }
 
