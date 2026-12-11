@@ -2,6 +2,9 @@
 import CoreBluetooth
 import Foundation
 import Observation
+import os
+
+private let syncLinkLog = Logger(subsystem: "me.suryajs.eqstudio", category: "SyncLink")
 
 /// Shanling Q2's built-in SyncLink BLE service. Deck's cached paths identify
 /// the files, and the Q2's player owns the audio and playback state.
@@ -235,8 +238,13 @@ final class SyncLinkRemote: NSObject {
         let key = paths.joined(separator: "\n")
         if let known = playlistIDs[key] { return known }
         for id in 0..<64 {
-            guard let reply = await ask(0x2d, kind: 2, payload: SyncLinkPlaylist.songs(id: id, count: min(paths.count, 100)))
-            else { return nil }
+            // its size and first songs are enough to tell it: a small answer over Bluetooth, light on the Q2
+            guard let reply = await ask(0x2d, kind: 2, payload: SyncLinkPlaylist.songs(id: id, count: min(paths.count, 10)),
+                                        seconds: 6)
+            else {
+                syncLinkLog.error("playlist \(id, privacy: .public): no answer")
+                return nil
+            }
             guard let page = SyncLinkPlaylist.page(reply) else { return nil }  // past the last playlist
             if page.total == paths.count, page.paths == Array(paths.prefix(page.paths.count)) {
                 playlistIDs[key] = id
