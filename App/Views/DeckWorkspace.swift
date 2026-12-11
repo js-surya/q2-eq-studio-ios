@@ -1201,6 +1201,7 @@ extension View {
 
     func deckBrowsePlayHeader<Extra: View>(_ title: String, summary: String, deck: DeckSession,
                                             tracks: [DeckLibrary.Track],
+                                            onPlay: (() async -> Void)? = nil,
                                             @ViewBuilder extra: () -> Extra) -> some View {
         let extraContent = extra()
         return deckBrowseHeader(title) {
@@ -1210,7 +1211,7 @@ extension View {
                         Text(summary)
                             .font(.footnote)
                             .foregroundStyle(.secondary)
-                        DeckPlayButtons(deck: deck, tracks: tracks, showsQueueMenu: true)
+                        DeckPlayButtons(deck: deck, tracks: tracks, showsQueueMenu: true, onPlay: onPlay)
                             .frame(maxWidth: 306)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1753,7 +1754,7 @@ private struct DeckFoldersView: View {
                     }
                     if !matchingTracks.isEmpty {
                         Section("Songs") {
-                            DeckTrackRows(deck: deck, tracks: matchingTracks, library: library)
+                            DeckTrackRows(deck: deck, tracks: matchingTracks, library: library, folder: true)
                         }
                     }
                     if dirs.isEmpty, matchingTracks.isEmpty, !query.isEmpty {
@@ -1766,7 +1767,8 @@ private struct DeckFoldersView: View {
         }
         .basePalette()
         .scrollDismissesKeyboard(.interactively)
-        .deckBrowsePlayHeader(title, summary: DeckLibrary.durationSummary(for: tracks), deck: deck, tracks: tracks) {
+        .deckBrowsePlayHeader(title, summary: DeckLibrary.durationSummary(for: tracks), deck: deck, tracks: tracks,
+                              onPlay: { await deck.playFolder(tracks, startingAt: 0) }) {
             if let folder, (folder.dirs?.isEmpty == false || !tracks.isEmpty) {
                 DeckBrowseSearch(text: $search, prompt: "Search folder")
             }
@@ -1889,6 +1891,8 @@ private struct DeckTrackRows: View {
     let library: DeckLibrary
     var album: DeckLibrary.Album? = nil
     var indices: [Int]? = nil
+    /// tracks are one folder's songs (Library → Folders): a press plays the folder
+    var folder = false
     @Environment(\.deckAccent) private var deckAccent
 
     var body: some View {
@@ -1924,6 +1928,8 @@ private struct DeckTrackRows: View {
             Task {
                 if let album {
                     await deck.playAlbum(album, tracks: tracks, startingAt: index)
+                } else if folder {
+                    await deck.playFolder(tracks, startingAt: index)
                 } else {
                     await deck.playSongs(tracks, startingAt: index)
                 }

@@ -15,6 +15,9 @@ final class SyncLinkRemote: NSObject {
     private enum TrackLookup {
         case song(query: String, fallback: String?)
         case album(title: String, paths: Set<String>)
+        /// The Q2's own listing of the song's folder, a page from offset; title for the song search
+        /// it falls back to.
+        case folder(directory: String, title: String, offset: Int)
     }
 
     private(set) var devices: [Device] = []
@@ -202,6 +205,14 @@ final class SyncLinkRemote: NSObject {
         play(path: path, using: .album(title: title, paths: paths))
     }
 
+    /// The song as the Q2's own Folder page plays it: the whole folder is the queue. The Q2 is asked
+    /// for its listing of the folder (BrowsePath) to find the song's place in it, then plays it as a
+    /// folder song (SyncLinkFolder). A Q2 that lists nothing gets the song search instead.
+    func playFolder(path: String, title: String) {
+        guard let slash = path.lastIndex(of: "/"), slash > path.startIndex else { return play(path: path, title: title) }
+        play(path: path, using: .folder(directory: String(path[..<slash]), title: title, offset: 0))
+    }
+
     private func play(path: String, using lookup: TrackLookup) {
         guard connected, playRequest == nil, path.hasPrefix("/mnt/mmc/"), path.utf8.count <= 4_096 else { return }
         playTimeout?.cancel()
@@ -222,17 +233,38 @@ final class SyncLinkRemote: NSObject {
             stamp = send(0x80, kind: 6, payload: SyncLinkMessage.string(1, query) + SyncLinkMessage.number(4, 50))
         case let .album(title, _):
             stamp = send(0x21, kind: 2, payload: SyncLinkMessage.number(2, 50) + SyncLinkMessage.string(3, title))
+        case let .folder(directory, _, offset):
+            stamp = send(0x03, kind: 2, payload: SyncLinkFolder.browse(directory, offset: offset))
         }
         trackSearch = (stamp, lookup)
     }
 
     private func finishSearch(stamp: UInt32, command: UInt8, payload: [UInt8]) {
         guard let trackSearch, trackSearch.stamp == stamp, let path = playRequest else { return }
+        if case let .folder(directory, title, offset) = trackSearch.lookup {
+            guard command == 0x04 else { return }
+            switch SyncLinkFolder.step(payload, path: path, offset: offset) {
+            case let .play(index):
+                self.trackSearch = nil
+                send(0x18, payload: SyncLinkFolder.play(path, index: index))
+            case let .next(offset):
+                searchForTrack(.folder(directory: directory, title: title, offset: offset))
+            case .missing:
+                // not listed (an older Q2, a folder it can't read): the song search, as before
+                let filename = URL(filePath: path).deletingPathExtension().lastPathComponent
+                let query = title.trimmingCharacters(in: .whitespacesAndNewlines)
+                searchForTrack(.song(query: query.isEmpty ? filename : query,
+                                     fallback: query.isEmpty || query == filename ? nil : filename))
+            }
+            return
+        }
         let songs: [[UInt8]]
         switch trackSearch.lookup {
         case .song:
             guard command == 0x81 else { return }
             songs = SyncLinkMessage.repeatedBytes(5, in: payload)
+        case .folder:
+            return
         case let .album(_, paths):
             guard command == 0x22 else { return }
             songs = SyncLinkMessage.repeatedBytes(2, in: payload)
@@ -257,6 +289,8 @@ final class SyncLinkRemote: NSObject {
         switch trackSearch.lookup {
         case .song:
             fields = SyncLinkMessage.number(1, 18)
+        case .folder:
+            return
         case let .album(title, _):
             let song = songs[index]
             var keyword: [UInt8] = []
@@ -425,7 +459,7 @@ final class SyncLinkRemote: NSObject {
                 send(0x06)
                 send(0x0b)
                 statusStamp = send(0x23)
-            } else if (command == 0x81 && kind == 6) || (command == 0x22 && kind == 2) {
+            } else if (command == 0x81 && kind == 6) || (command == 0x22 && kind == 2) || (command == 0x04 && kind == 2) {
                 finishSearch(stamp: stamp, command: command, payload: payload)
             } else if command == 0x0c || command == 0x0d {
                 if let song = SyncLinkMessage.bytes(1, in: payload), let path = SyncLinkMessage.text(3, in: song) {
@@ -573,7 +607,7 @@ extension SyncLinkRemote: @preconcurrency CBCentralManagerDelegate, @preconcurre
     }
 }
 
-private enum SyncLinkMessage {
+enum SyncLinkMessage {
     static func frame(sequence: UInt32, command: UInt8, kind: UInt8, payload: [UInt8]) -> [UInt8] {
         let stamp = withUnsafeBytes(of: (sequence | 0x4000_0000).littleEndian) { Array($0) }
         let length = withUnsafeBytes(of: UInt32(payload.count).littleEndian) { Array($0) }
@@ -665,5 +699,45 @@ private enum SyncLinkMessage {
             if case .bytes(let bytes) = $0 { return bytes }
             return nil
         }
+    }
+}
+
+/// Folder play over SyncLink, as the Q2's stock firmware does it (handleBrowseFolderResponse and
+/// startPlayFolderSong in V1.39's demo):
+/// - BrowsePathReq, command 0x03 kind 2: 1 the first item, 2 how many, 3 the list (4: a directory),
+///   4 the directory's path. BrowsePathResp, 0x04 kind 2: 1 how many items the folder has (-1: none
+///   listed), 2 the path, 3 each item (PathItem: 1 its kind, 8 a song; 2 its name; 3 its path), in
+///   the order the Q2's own Folder page lists them (toolsLoadDirectory).
+/// - A play request (0x18) of type 16 with the song's path and its index in that listing: the Q2
+///   lists the folder again and plays it from there, the folder its queue.
+enum SyncLinkFolder {
+    static let pageSize = 100
+
+    enum Step: Equatable {
+        case play(index: Int)
+        case next(offset: Int)
+        case missing
+    }
+
+    static func browse(_ directory: String, offset: Int, count: Int = pageSize) -> [UInt8] {
+        SyncLinkMessage.number(1, UInt64(max(0, offset))) + SyncLinkMessage.number(2, UInt64(count))
+            + SyncLinkMessage.number(3, 4) + SyncLinkMessage.string(4, directory)
+    }
+
+    /// What a BrowsePathResp for the page at offset says to do for the song at path.
+    static func step(_ payload: [UInt8], path: String, offset: Int) -> Step {
+        guard let raw = SyncLinkMessage.integer(1, in: payload) else { return .missing }
+        let total = Int(truncatingIfNeeded: Int64(bitPattern: raw))
+        let items = SyncLinkMessage.repeatedBytes(3, in: payload)
+        guard total > 0, !items.isEmpty else { return .missing }
+        if let found = items.firstIndex(where: { SyncLinkMessage.text(3, in: $0) == path }) {
+            return .play(index: offset + found)
+        }
+        let next = offset + items.count
+        return next < total ? .next(offset: next) : .missing
+    }
+
+    static func play(_ path: String, index: Int) -> [UInt8] {
+        SyncLinkMessage.number(1, 16) + SyncLinkMessage.string(3, path) + SyncLinkMessage.number(4, UInt64(index))
     }
 }
