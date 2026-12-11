@@ -1380,7 +1380,7 @@ private struct DeckArtistAlbumsView: View {
 
     var body: some View {
         let songs = library.tracks(forArtist: artist)
-        let preview = Array(songs.prefix(6))
+        let preview = Array(songs.prefix(10))
         List {
             VStack(spacing: 10) {
                 if let index = artist.albumIndices.first(where: { library.albums[$0].art == true })
@@ -1415,7 +1415,7 @@ private struct DeckArtistAlbumsView: View {
             .listRowBackground(Color.rowBackgroundBase)
             if !preview.isEmpty {
                 Section {
-                    DeckTrackRows(deck: deck, tracks: songs, library: library, indices: Array(preview.indices))
+                    DeckTrackRows(deck: deck, tracks: songs, library: library, indices: Array(preview.indices), artist: true)
                 } header: {
                     HStack {
                         Text("Songs")
@@ -1459,7 +1459,7 @@ private struct DeckArtistSongsView: View {
                 if matches.isEmpty {
                     ContentUnavailableView.search(text: query)
                 } else {
-                    DeckTrackRows(deck: deck, tracks: matches, library: library)
+                    DeckTrackRows(deck: deck, tracks: matches, library: library, artist: true)
                 }
             }
             .listRowBackground(Color.rowBackgroundBase)
@@ -1893,6 +1893,8 @@ private struct DeckTrackRows: View {
     var indices: [Int]? = nil
     /// tracks are one folder's songs (Library → Folders): a press plays the folder
     var folder = false
+    /// tracks are one artist's songs (their page): a press plays the artist's, over SyncLink its album
+    var artist = false
     @Environment(\.deckAccent) private var deckAccent
 
     var body: some View {
@@ -1930,6 +1932,8 @@ private struct DeckTrackRows: View {
                     await deck.playAlbum(album, tracks: tracks, startingAt: index)
                 } else if folder {
                     await deck.playFolder(tracks, startingAt: index)
+                } else if artist {
+                    await deck.playArtistSong(tracks, startingAt: index, library: library)
                 } else {
                     await deck.playSongs(tracks, startingAt: index)
                 }

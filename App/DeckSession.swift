@@ -415,6 +415,21 @@ final class DeckSession {
         await play(tracks[index], wifiCommand: DeckCommand(op: "play", tracks: ids, start: index - first))
     }
 
+    /// A song of an artist's (their page's Songs): on Wi-Fi Deck queues the artist's songs; over SyncLink,
+    /// which plays a list the Q2 makes, it plays the song's album from that song, so play goes on after
+    /// it (#12).
+    func playArtistSong(_ tracks: [DeckLibrary.Track], startingAt index: Int, library: DeckLibrary) async {
+        guard tracks.indices.contains(index) else { return }
+        let track = tracks[index]
+        if syncLink.connected, library.albums.indices.contains(track.al) {
+            let albumTracks = library.tracks.filter { $0.al == track.al }
+            if let at = albumTracks.firstIndex(where: { $0.id == track.id }) {
+                return await playAlbum(library.albums[track.al], tracks: albumTracks, startingAt: at)
+            }
+        }
+        await playSongs(tracks, startingAt: index)
+    }
+
     /// A song of a folder (Library → Folders): over SyncLink the Q2 plays the folder as its own Folder
     /// page does, the folder its queue (#17); on Wi-Fi Deck queues the folder's songs.
     func playFolder(_ tracks: [DeckLibrary.Track], startingAt index: Int) async {
