@@ -97,7 +97,7 @@ struct DeckBluetoothNowPlaying: View {
             VStack(spacing: 0) {
                 GeometryReader { space in
                     let coverSize = widePortrait
-                        ? min(500, max(0, space.size.width - 44), max(0, space.size.height - 16))
+                        ? min((space.size.width * 0.76).rounded(), max(0, space.size.width - 44), max(0, space.size.height - 16))
                         : min(440, max(140, space.size.height - 16), max(0, space.size.width - 48))  // as Apple Music's (#15)
                     VStack(spacing: 0) {
                         Spacer(minLength: 0)

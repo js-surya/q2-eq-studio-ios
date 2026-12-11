@@ -422,7 +422,8 @@ struct DeckNowPlaying: View {
                         GeometryReader { space in
                             VStack(spacing: 0) {
                                 Spacer(minLength: 0)
-                                playerCover(size: min(widePortrait ? 500 : 400,
+                                // an iPad held upright: three quarters of the width, as Apple Music's (#15)
+                                playerCover(size: min(widePortrait ? (space.size.width * 0.76).rounded() : 400,
                                                       max(0, space.size.width - 44),
                                                       max(0, space.size.height - 16)))
                                 // centred in its space on an iPad held upright too, as the SyncLink
