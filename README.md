@@ -126,6 +126,7 @@ scripts/test.sh
 |---|---|
 | `Packages/EQCore` | The EQ logic, as a Swift package: EQ Studio's `web/eq.js` (a preset's text, the Q2's limits, the curve), `formats.js`, `poweramp.js`, `squig.js` and `fit.js`, each with its tests, which also read back every AutoEq preset |
 | `App/` | The app: EQ Studio, Deck player/library, Mixtape, SyncLink Bluetooth, Live Q2 remote, and Settings |
+| `AppTests/` | The app's tests: Deck's client and library against Deck's documented API, through a local stand-in for Deck (`StubDeck`) |
 | `Widgets/` | WidgetKit extension for Dynamic Island, Lock Screen Live Activities, and Control Center controls |
 | `Shared/` | Shared `DeckActivityAttributes` and `AppIntents` (`DeckPlaybackIntent`, `OpenDeckIntent`) |
 | `Config/` | Build settings; your signing team goes in `Signing.xcconfig` (gitignored) |
