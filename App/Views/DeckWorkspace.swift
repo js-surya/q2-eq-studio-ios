@@ -518,6 +518,7 @@ struct DeckLibraryView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.deckAccent) private var deckAccent
     @State private var hasMixtape = false
+    @State private var hasSavedPlaylists = false
     @State private var error: String?
     @State private var retry = 0
     @AppStorage("deck.albums.sort") private var albumSort = DeckLibrary.AlbumSort.artist
@@ -777,7 +778,11 @@ struct DeckLibraryView: View {
 
     @ViewBuilder private func categories(chips: Bool = true) -> some View {
         offlineCategories(chips: chips)
-        if deck.online { onlineCategories(chips: chips) }
+        if deck.online {
+            onlineCategories(chips: chips)
+        } else if hasSavedPlaylists {  // saved on Wi-Fi, for SyncLink (#14)
+            category("Playlists", icon: "music.note.list", route: .playlists, chip: chips)
+        }
     }
 
     @ViewBuilder private func offlineCategories(chips: Bool = true) -> some View {
@@ -921,6 +926,7 @@ struct DeckLibraryView: View {
 
     private func load() async {
         guard let savedLink = deck.savedLink else { return }
+        hasSavedPlaylists = !DeckLibraryCache.playlists(for: savedLink).isEmpty
         if library == nil, let cached = await DeckLibraryCache.load(for: savedLink),
            !Task.isCancelled, savedLink.key == deck.savedLink?.key, library == nil {
             navigation.catalogKey = savedLink.key
@@ -941,6 +947,7 @@ struct DeckLibraryView: View {
                 deck.rememberLibrary(library, for: client.link)
                 error = nil
                 deck.syncAlbumCovers(library, for: client)
+                deck.syncPlaylists(using: client)
                 return
             }
             try Task.checkCancellation()
@@ -955,6 +962,7 @@ struct DeckLibraryView: View {
             deck.rememberLibrary(result.library, for: client.link)
             error = nil
             deck.syncAlbumCovers(result.library, for: client)
+            deck.syncPlaylists(using: client)
         }
         catch {
             guard !Task.isCancelled, deck.link == client.link, navigation.downloadID == downloadID else { return }
@@ -1812,6 +1820,11 @@ private struct DeckPlaylistsView: View {
                     }
                     if playlists.isEmpty { Text("No playlists on the Q2") }
                     else if matches.isEmpty { ContentUnavailableView.search(text: query) }
+                    if deck.syncLink.connected {
+                        Text("Saved on Wi-Fi. New mixes need Wi-Fi; saved mixes are here as playlists.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                            .listRowBackground(Color.clear)
+                    }
                 } else if let error { Text(error) }
                 else { ProgressView() }
             }
@@ -1824,7 +1837,12 @@ private struct DeckPlaylistsView: View {
         }
         .modifier(DeckLibrarySettingsButton())
         .task {
-            guard let client = deck.client else { return }
+            guard let client = deck.client else {
+                // over SyncLink: the ones saved on Wi-Fi (#14)
+                guard let link = deck.savedLink else { return }
+                playlists = DeckLibraryCache.playlists(for: link).map { .init(id: $0.id, name: $0.name, count: $0.count) }
+                return
+            }
             do { playlists = try await client.playlists().playlists ?? [] }
             catch is CancellationError {} catch { self.error = error.localizedDescription }
         }
@@ -1855,7 +1873,7 @@ private struct DeckPlaylistTracks: View {
                         ContentUnavailableView.search(text: query)
                     } else {
                         Section("Songs") {
-                            DeckTrackRows(deck: deck, tracks: matches, library: library)
+                            DeckTrackRows(deck: deck, tracks: matches, library: library, playlist: query.isEmpty)
                         }
                     }
                 } else if let error { Text(error) }
@@ -1865,14 +1883,24 @@ private struct DeckPlaylistTracks: View {
         }
         .basePalette()
         .scrollDismissesKeyboard(.interactively)
-        .deckBrowsePlayHeader(name, summary: DeckLibrary.durationSummary(for: tracks ?? []), deck: deck, tracks: tracks ?? []) {
+        .deckBrowsePlayHeader(name, summary: DeckLibrary.durationSummary(for: tracks ?? []), deck: deck, tracks: tracks ?? [],
+                              onPlay: { await deck.playPlaylistSong(tracks ?? [], startingAt: 0, library: library) }) {
             if let tracks, !tracks.isEmpty {
                 DeckBrowseSearch(text: $search, prompt: "Search songs")
             }
         }
         .modifier(DeckLibrarySettingsButton())
         .task {
-            guard let client = deck.client else { return }
+            guard let client = deck.client else {
+                // over SyncLink: the songs saved on Wi-Fi (#14)
+                guard let link = deck.savedLink else { return }
+                if let ids = DeckLibraryCache.playlists(for: link).first(where: { $0.id == id })?.tracks {
+                    tracks = resolvedTracks(ids, in: library)
+                } else {
+                    error = "This playlist's songs are saved the next time Deck is open on Wi-Fi."
+                }
+                return
+            }
             do { tracks = resolvedTracks(try await client.playlist(id), in: library) }
             catch is CancellationError {} catch { self.error = error.localizedDescription }
         }
@@ -1894,6 +1922,8 @@ private struct DeckTrackRows: View {
     var folder = false
     /// tracks are one artist's songs (their page): a press plays the artist's, over SyncLink its album
     var artist = false
+    /// tracks are a whole playlist, in order: a press plays the playlist, over SyncLink the Q2's
+    var playlist = false
     @Environment(\.deckAccent) private var deckAccent
 
     var body: some View {
@@ -1933,6 +1963,8 @@ private struct DeckTrackRows: View {
                     await deck.playFolder(tracks, startingAt: index)
                 } else if artist {
                     await deck.playArtistSong(tracks, startingAt: index, library: library)
+                } else if playlist {
+                    await deck.playPlaylistSong(tracks, startingAt: index, library: library)
                 } else {
                     await deck.playSongs(tracks, startingAt: index)
                 }

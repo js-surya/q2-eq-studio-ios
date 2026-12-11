@@ -67,6 +67,10 @@ final class SyncLinkRemote: NSObject {
     @ObservationIgnored private var sequence: UInt32 = 99
     @ObservationIgnored private var statusStamp: UInt32?
     @ObservationIgnored private var trackSearch: (stamp: UInt32, lookup: TrackLookup)?
+    /// Requests waiting for their reply (ask), by stamp
+    @ObservationIgnored private var replies: [UInt32: CheckedContinuation<[UInt8]?, Never>] = [:]
+    /// A playlist's songs (paths, in order) to the Q2's id for it, as found (q2Playlist)
+    @ObservationIgnored private var playlistIDs: [String: Int] = [:]
     /// An artist's songs asked for (playArtist): what to do if the Q2 starts none
     @ObservationIgnored private var artistPlay: (@MainActor () -> Void)?
     @ObservationIgnored private var incoming: [UInt8] = []
@@ -165,6 +169,9 @@ final class SyncLinkRemote: NSObject {
             UserDefaults.standard.set(true, forKey: Self.manualDisconnectKey)
         }
         let wasConnected = connected
+        for waiting in replies.values { waiting.resume(returning: nil) }
+        replies.removeAll()
+        playlistIDs.removeAll()
         silentReconnect = false
         discoveryTimeout?.cancel()
         playTimeout?.cancel()
@@ -205,6 +212,63 @@ final class SyncLinkRemote: NSObject {
 
     func playAlbum(path: String, title: String, paths: Set<String>) {
         play(path: path, using: .album(title: title, paths: paths))
+    }
+
+    /// A request whose reply carries its stamp (a kind-2 list): the reply's payload, or nil when none
+    /// came within seconds or the link went.
+    private func ask(_ command: UInt8, kind: UInt8, payload: [UInt8], seconds: Double = 4) async -> [UInt8]? {
+        guard connected else { return nil }
+        let stamp = send(command, kind: kind, payload: payload)
+        return await withCheckedContinuation { waiting in
+            replies[stamp] = waiting
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(seconds))
+                self?.replies.removeValue(forKey: stamp)?.resume(returning: nil)
+            }
+        }
+    }
+
+    /// The Q2's id for the playlist whose songs are paths, in that order: its playlists are listed by id
+    /// (0, 1, 2…, an empty answer past the last) with GetPlaylistSong (0x2d), and the one with the same
+    /// count and the same first songs is it. nil: none, or the Q2 didn't answer.
+    private func q2Playlist(matching paths: [String]) async -> Int? {
+        let key = paths.joined(separator: "\n")
+        if let known = playlistIDs[key] { return known }
+        for id in 0..<64 {
+            guard let reply = await ask(0x2d, kind: 2, payload: SyncLinkPlaylist.songs(id: id, count: min(paths.count, 100)))
+            else { return nil }
+            guard let page = SyncLinkPlaylist.page(reply) else { return nil }  // past the last playlist
+            if page.total == paths.count, page.paths == Array(paths.prefix(page.paths.count)) {
+                playlistIDs[key] = id
+                return id
+            }
+        }
+        return nil
+    }
+
+    /// A playlist's song as the Q2's Playlists page plays it, the playlist its queue (a play request of
+    /// type 15 with the Q2's id for it): paths are the playlist's songs in order, and the one at index
+    /// plays. fallback runs when the Q2 has no such playlist (#14).
+    func playPlaylist(paths: [String], at index: Int, fallback: @escaping @MainActor () -> Void) {
+        guard connected, playRequest == nil, trackSearch == nil, paths.indices.contains(index),
+              paths[index].hasPrefix("/mnt/mmc/") else { return fallback() }
+        let path = paths[index]
+        playRequest = path
+        playError = nil
+        Task { [weak self] in
+            guard let self else { return }
+            guard let id = await self.q2Playlist(matching: paths), self.playRequest == path else {
+                if self.playRequest == path { self.playRequest = nil }
+                return fallback()
+            }
+            self.send(0x18, payload: SyncLinkPlaylist.play(path, index: index, id: id))
+            self.playTimeout?.cancel()
+            self.playTimeout = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(6))
+                guard !Task.isCancelled, let self, self.playRequest == path else { return }
+                self.failPlay("The Q2 didn't confirm the track. Refresh the saved library over Wi-Fi if files have changed.")
+            }
+        }
     }
 
     /// Every song the Q2 files under artist, in the Q2's own order (a play request of type 9, the
@@ -485,6 +549,10 @@ final class SyncLinkRemote: NSObject {
             let stamp = SyncLinkMessage.word(incoming, at: 0)
             let payload = Array(incoming[12..<end])
             incoming.removeFirst(end)
+            if let waiting = replies.removeValue(forKey: stamp) {  // a reply ask() waits for
+                waiting.resume(returning: payload)
+                continue
+            }
             if command == 0x02, kind == 1, !connected {
                 discoveryTimeout?.cancel()
                 silentReconnect = false
@@ -795,5 +863,28 @@ enum SyncLinkArtist {
     static func play(_ artist: String, path: String) -> [UInt8] {
         SyncLinkMessage.number(1, 9) + SyncLinkMessage.blob(2, SyncLinkMessage.string(2, artist))
             + SyncLinkMessage.string(3, path) + SyncLinkMessage.number(4, 0)
+    }
+}
+
+/// Playlists over SyncLink (V1.39's demo; tried on a Q2): GetPlaylistSong, command 0x2d kind 2, field 1
+/// the first song, 2 how many, 3 the Q2's playlist id, answers 0x2f with 1 the playlist's size and 2 each
+/// song (3 its path), in the Q2's order; an id past the last answers nothing. A play request of type 15
+/// (getMusicByPlayList) with 3 the song's path, 4 its index and 5 the id plays the playlist from it: a Q2
+/// gave 2 of 30 for playlist 1's third song.
+enum SyncLinkPlaylist {
+    static func songs(id: Int, count: Int) -> [UInt8] {
+        SyncLinkMessage.number(1, 0) + SyncLinkMessage.number(2, UInt64(max(1, count))) + SyncLinkMessage.number(3, UInt64(id))
+    }
+
+    /// A GetPlaylistSong answer: the playlist's size and the page's paths; nil for none (past the last).
+    static func page(_ payload: [UInt8]) -> (total: Int, paths: [String])? {
+        let paths = SyncLinkMessage.repeatedBytes(2, in: payload).compactMap { SyncLinkMessage.text(3, in: $0) }
+        let total = Int(truncatingIfNeeded: SyncLinkMessage.integer(1, in: payload) ?? 0)
+        return total == 0 && paths.isEmpty ? nil : (total, paths)
+    }
+
+    static func play(_ path: String, index: Int, id: Int) -> [UInt8] {
+        SyncLinkMessage.number(1, 15) + SyncLinkMessage.string(3, path) + SyncLinkMessage.number(4, UInt64(index))
+            + SyncLinkMessage.number(5, UInt64(id))
     }
 }

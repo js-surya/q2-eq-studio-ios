@@ -35,6 +35,7 @@ final class DeckSession {
     @ObservationIgnored private var bluetoothLibrary: (key: String, library: DeckLibrary)?
     private var scanTask: Task<Void, Never>?
     private var coverSyncTask: Task<Void, Never>?
+    private var playlistSyncTask: Task<Void, Never>?
     private var bleAutoConnectTask: Task<Void, Never>?
     private var anchor = ContinuousClock.now
     private(set) var mediaID = UUID()
@@ -238,6 +239,49 @@ final class DeckSession {
         let box = BackgroundTaskBox(name: "DeckLibraryDownload")
         defer { box.end() }
         return try await client.downloadLibrary(ifNoneMatch: ifNoneMatch)
+    }
+
+    /// The playlists saved for SyncLink (#14): the list, then each playlist's songs, read one at a time
+    /// after the covers and a playlist read again only when its size changed, so the Q2 isn't loaded.
+    func syncPlaylists(using client: DeckClient) {
+        guard playlistSyncTask == nil else { return }
+        let link = client.link
+        playlistSyncTask = Task { [weak self] in
+            defer { self?.playlistSyncTask = nil }
+            while self?.coverSyncTask != nil {  // one thing at a time on the Q2
+                try? await Task.sleep(for: .seconds(1))
+                if Task.isCancelled { return }
+            }
+            guard let list = try? await client.playlists().playlists, !Task.isCancelled else { return }
+            var saved = [String: DeckLibraryCache.SavedPlaylist]()
+            for playlist in DeckLibraryCache.playlists(for: link) { saved[playlist.id] = playlist }
+            var entries = list.map { playlist in
+                var entry = saved[playlist.id].flatMap { $0.count == playlist.count ? $0 : nil }
+                    ?? .init(id: playlist.id, name: playlist.name, count: playlist.count, tracks: nil)
+                entry.name = playlist.name
+                return entry
+            }
+            DeckLibraryCache.savePlaylists(entries, for: link)
+            for index in entries.indices where entries[index].tracks == nil {
+                guard !Task.isCancelled, self?.wifiLink?.key == link.key else { return }
+                if let ids = try? await client.playlist(entries[index].id) {
+                    entries[index].tracks = ids
+                    DeckLibraryCache.savePlaylists(entries, for: link)
+                }
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+        }
+    }
+
+    /// A playlist's song: over SyncLink the Q2 plays its playlist from it, or, when the Q2 has none like
+    /// it, the song's album; on Wi-Fi Deck queues the playlist's songs (#14).
+    func playPlaylistSong(_ tracks: [DeckLibrary.Track], startingAt index: Int, library: DeckLibrary) async {
+        guard syncLink.connected, tracks.indices.contains(index) else { return await playSongs(tracks, startingAt: index) }
+        let paths = tracks.compactMap(\.cardPath)
+        guard paths.count == tracks.count else { return await playArtistSong(tracks, startingAt: index, library: library) }
+        syncLink.playPlaylist(paths: paths, at: index) { [weak self] in
+            Task { await self?.playArtistSong(tracks, startingAt: index, library: library) }
+        }
     }
 
     func syncAlbumCovers(_ library: DeckLibrary, for client: DeckClient) {

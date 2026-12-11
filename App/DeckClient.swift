@@ -776,6 +776,29 @@ enum DeckLibraryCache {
         (try? Data(contentsOf: etagFile(for: link))).map { String(decoding: $0, as: UTF8.self) }
     }
 
+    /// A playlist as saved for Bluetooth: Deck's id, name and size, and its songs' track ids once read.
+    struct SavedPlaylist: Codable, Identifiable, Equatable {
+        let id: String
+        var name: String
+        var count: Int
+        var tracks: [String]?
+    }
+
+    private static func playlistsFile(for link: Q2Link) -> URL {
+        directory.appending(path: identity(for: link) + ".playlists.json", directoryHint: .notDirectory)
+    }
+
+    /// The playlists saved on Wi-Fi, for SyncLink (#14).
+    static func playlists(for link: Q2Link) -> [SavedPlaylist] {
+        (try? Data(contentsOf: playlistsFile(for: link))).flatMap { try? JSONDecoder().decode([SavedPlaylist].self, from: $0) } ?? []
+    }
+
+    static func savePlaylists(_ playlists: [SavedPlaylist], for link: Q2Link) {
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? JSONEncoder().encode(playlists).write(to: playlistsFile(for: link),
+                                                   options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
     /// Deck said the saved library is still its library (304): it counts as read now.
     static func confirm(for link: Q2Link) {
         try? FileManager.default.setAttributes([.modificationDate: Date.now], ofItemAtPath: file(for: link).path)
@@ -789,6 +812,7 @@ enum DeckLibraryCache {
     static func forget(_ link: Q2Link) {
         try? FileManager.default.removeItem(at: file(for: link))
         try? FileManager.default.removeItem(at: etagFile(for: link))
+        try? FileManager.default.removeItem(at: playlistsFile(for: link))
         try? FileManager.default.removeItem(at: coverDirectory(for: link))
         try? FileManager.default.removeItem(at: historyFile(for: link))
     }
