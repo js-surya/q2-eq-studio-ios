@@ -35,7 +35,12 @@ struct DeckWorkspace: View {
         .onChange(of: deck.online, initial: true) {
             if deck.online { openedNowPlaying = true }
         }
-        .onChange(of: studio.settingsOpen) { heldNowPlaying = studio.settingsOpen ? wantsNowPlaying : nil }
+        .task(id: studio.settingsOpen) {
+            if studio.settingsOpen { return heldNowPlaying = wantsNowPlaying }
+            // after Settings' own back animation: swapped during it, the Library came without its title
+            try? await Task.sleep(for: .milliseconds(450))
+            if !Task.isCancelled { heldNowPlaying = nil }
+        }
         .onChange(of: deck.link) { openedNowPlaying = deck.online }
         .onChange(of: deck.savedLink?.key) {
             navigation.path = []
