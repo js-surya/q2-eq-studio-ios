@@ -600,7 +600,6 @@ struct DeckLibraryView: View {
                         DeckSortMenu(title: "Sort Albums", selection: $albumSort)
                     }
                     .padding(.horizontal, 20)
-                    .padding(.trailing, search.isEmpty && !letterEntries.isEmpty ? 22 : 0)
 
                     LazyVGrid(columns: columns, alignment: .leading, spacing: showsGrid ? 20 : 6) {
                         ForEach(albums, id: \.self) { index in
@@ -611,7 +610,6 @@ struct DeckLibraryView: View {
                     }
                     .scrollTargetLayout()
                     .padding(.horizontal, 20)
-                    .padding(.trailing, search.isEmpty && !letterEntries.isEmpty ? 18 : 0)
 
                     if !search.isEmpty {
                         if albums.isEmpty {
@@ -633,14 +631,8 @@ struct DeckLibraryView: View {
                     await load()
                     await checkMixtape()
                 }
-                .overlay(alignment: .trailing) {
-                    if search.isEmpty {
-                        DeckLetterIndex(entries: letterEntries) { id in
-                            proxy.scrollTo(id, anchor: .top)
-                        }
-                        .padding(.top, 8)
-                        .padding(.bottom, embedded ? 8 : 76)
-                    }
+                .deckLetterIndex(letterEntries, shown: search.isEmpty, top: 8, bottom: embedded ? 8 : 76) { id in
+                    proxy.scrollTo(id, anchor: .top)
                 }
             }
         }
@@ -679,7 +671,6 @@ struct DeckLibraryView: View {
                         ForEach(albums, id: \.self) { index in
                             DeckAlbumLink(deck: deck, library: library, index: index, showsYear: albumSort == .year)
                                 .id(library.albums[index].id)
-                                .padding(.trailing, query.isEmpty && !letterEntries.isEmpty ? 16 : 0)
                         }
                     } header: {
                         HStack {
@@ -687,7 +678,6 @@ struct DeckLibraryView: View {
                             Spacer()
                             DeckSortMenu(title: "Sort Albums", selection: $albumSort)
                         }
-                        .padding(.trailing, query.isEmpty && !letterEntries.isEmpty ? 16 : 0)
                     }
                     if !query.isEmpty {
                         Section {
@@ -715,14 +705,8 @@ struct DeckLibraryView: View {
                 await load()
                 await checkMixtape()
             }
-            .overlay(alignment: .trailing) {
-                if query.isEmpty {
-                    DeckLetterIndex(entries: letterEntries) { id in
-                        proxy.scrollTo(id, anchor: .top)
-                    }
-                    .padding(.top, 8)
-                    .padding(.bottom, 76)
-                }
+            .deckLetterIndex(letterEntries, shown: query.isEmpty, top: 8, bottom: 76) { id in
+                proxy.scrollTo(id, anchor: .top)
             }
         }
     }
@@ -1020,13 +1004,8 @@ private struct DeckSongsView: View {
             .basePalette()
             .scrollDismissesKeyboard(.interactively)
             .refreshable { await refresh() }
-            .contentMargins(.trailing, !letterEntries.isEmpty && query.isEmpty ? 20 : 0, for: .scrollContent)
-            .overlay(alignment: .trailing) {
-                if query.isEmpty {
-                    DeckLetterIndex(entries: letterEntries) { id in
-                        proxy.scrollTo(id, anchor: .top)
-                    }
-                }
+            .deckLetterIndex(letterEntries, shown: query.isEmpty) { id in
+                proxy.scrollTo(id, anchor: .top)
             }
         }
         .deckBrowseHeader("Songs") {
@@ -1690,13 +1669,8 @@ private struct DeckArtistsView: View {
                     }
                     .basePalette()
                     .scrollDismissesKeyboard(.interactively)
-                    .contentMargins(.trailing, !letterEntries.isEmpty && query.isEmpty ? 20 : 0, for: .scrollContent)
-                    .overlay(alignment: .trailing) {
-                        if query.isEmpty {
-                            DeckLetterIndex(entries: letterEntries) { id in
-                                proxy.scrollTo(id, anchor: .top)
-                            }
-                        }
+                    .deckLetterIndex(letterEntries, shown: query.isEmpty) { id in
+                        proxy.scrollTo(id, anchor: .top)
                     }
                 }
             }
@@ -2129,9 +2103,66 @@ private struct DeckPlayButtons: View {
     }
 }
 
+extension View {
+    /// The alphabetical index on a list's trailing edge, there while the list scrolls or a finger is on
+    /// it and gone 1.5 s after, as iOS's own lists do (#9): hidden, it takes no width and no touch, so
+    /// the rows keep the whole width.
+    func deckLetterIndex<ID: Hashable>(_ entries: [(letter: String, id: ID)], shown: Bool, top: CGFloat = 0,
+                                       bottom: CGFloat = 0, select: @escaping (ID) -> Void) -> some View {
+        modifier(DeckLetterIndexOverlay(entries: entries, shown: shown, top: top, bottom: bottom, select: select))
+    }
+}
+
+private struct DeckLetterIndexOverlay<ID: Hashable>: ViewModifier {
+    let entries: [(letter: String, id: ID)]
+    let shown: Bool
+    let top: CGFloat
+    let bottom: CGFloat
+    let select: (ID) -> Void
+    @State private var scrolling = false
+    @State private var scrubbing = false
+    @State private var hide: Task<Void, Never>?
+
+    func body(content: Content) -> some View {
+        let visible = scrolling || scrubbing
+        content
+            .onScrollPhaseChange { _, phase in
+                if phase.isScrolling {
+                    hide?.cancel()
+                    scrolling = true
+                } else {
+                    hideSoon()
+                }
+            }
+            .overlay(alignment: .trailing) {
+                if shown {
+                    DeckLetterIndex(entries: entries, select: select) { down in
+                        scrubbing = down
+                        if !down { hideSoon() }
+                    }
+                    .padding(.top, top)
+                    .padding(.bottom, bottom)
+                    .opacity(visible ? 1 : 0)
+                    .allowsHitTesting(visible)
+                    .animation(.easeOut(duration: visible ? 0.15 : 0.35), value: visible)
+                }
+            }
+    }
+
+    private func hideSoon() {
+        hide?.cancel()
+        hide = Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            if !Task.isCancelled { scrolling = false }
+        }
+    }
+}
+
 private struct DeckLetterIndex<ID: Hashable>: View {
     let entries: [(letter: String, id: ID)]
     let select: (ID) -> Void
+    /// a finger on the bar (true) and off it (false)
+    var scrubbing: (Bool) -> Void = { _ in }
     @Environment(\.deckAccent) private var deckAccent
     @State private var activeLetter: String?
 
@@ -2170,11 +2201,15 @@ private struct DeckLetterIndex<ID: Hashable>: View {
                             let index = min(entries.count - 1, max(0, Int(y / rowHeight)))
                             let entry = entries[index]
                             if activeLetter != entry.letter {
+                                if activeLetter == nil { scrubbing(true) }
                                 activeLetter = entry.letter
                                 select(entry.id)
                             }
                         }
-                        .onEnded { _ in activeLetter = nil })
+                        .onEnded { _ in
+                            activeLetter = nil
+                            scrubbing(false)
+                        })
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
                 }
             }
