@@ -133,6 +133,14 @@ struct DeckNowPlaying: View {
                 }
             }
             .navigationTitle(layout.hasCompanion ? "" : (portraitPanel?.title ?? (expandsLyrics ? "Lyrics" : "")))
+            #if DEBUG
+            .task {
+                // for screenshots: EQS_PLAYER opens the player over the panel an iPad starts on
+                guard ProcessInfo.processInfo.environment["EQS_PLAYER"] != nil else { return }
+                try? await Task.sleep(for: .seconds(1))
+                portraitPanel = nil
+            }
+            #endif
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {

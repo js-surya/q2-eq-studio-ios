@@ -230,6 +230,15 @@ struct RootView: View {
         .onOpenURL { url in
             if url.scheme == "q2studio", url.host() == "deck" { workspace = .deck }
         }
+        #if DEBUG
+        .task {
+            // For the simulator, which has no camera: EQS_DECK=<Deck's QR code link> signs Deck in at
+            // launch and opens it, as EQS_LINK does EQ Studio.
+            guard let text = ProcessInfo.processInfo.environment["EQS_DECK"], let link = Q2Link(scanned: text) else { return }
+            try? await deck.connect(link)
+            workspace = .deck
+        }
+        #endif
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("deck.openWorkspace"))) { _ in
             workspace = .deck
         }
