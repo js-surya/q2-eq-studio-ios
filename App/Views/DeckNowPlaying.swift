@@ -417,11 +417,9 @@ struct DeckNowPlaying: View {
                                 playerCover(size: min(widePortrait ? 500 : 400,
                                                       max(0, space.size.width - 44),
                                                       max(0, space.size.height - 16)))
-                                if widePortrait {
-                                    Spacer(minLength: 10).frame(maxHeight: 28)
-                                } else {
-                                    Spacer(minLength: 0)
-                                }
+                                // centred in its space on an iPad held upright too, as the SyncLink
+                                // player's is: a capped space below it left the rest above (#16)
+                                Spacer(minLength: widePortrait ? 10 : 0)
                             }
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
