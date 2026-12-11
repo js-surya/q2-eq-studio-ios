@@ -662,12 +662,20 @@ struct DeckClient: Sendable {
 
     func lyrics(for id: String) async throws -> DeckLyrics { try await read("api/lyrics/\(id)") }
     func queue() async throws -> DeckQueue { try await read("api/queue") }
-    func library() async throws -> DeckLibrary { try await downloadLibrary().library }
+    func library() async throws -> DeckLibrary {
+        guard let download = try await downloadLibrary() else { throw DeckError.invalid }
+        return download.library
+    }
 
-    func downloadLibrary() async throws -> (library: DeckLibrary, data: Data) {
-        let (data, response) = try await Self.session.data(for: request("api/library", timeout: 45))
-        _ = try Self.checked(response, data: data)
-        return (try JSONDecoder().decode(DeckLibrary.self, from: data), data)
+    /// The library index, or nil when Deck answers 304: it's the one whose ETag is ifNoneMatch, unchanged
+    /// since (Deck's own page keeps it the same way). etag: Deck's for the answer, to send next time.
+    func downloadLibrary(ifNoneMatch: String? = nil) async throws -> (library: DeckLibrary, data: Data, etag: String?)? {
+        var get = request("api/library", timeout: 45)
+        if let ifNoneMatch { get.setValue(ifNoneMatch, forHTTPHeaderField: "If-None-Match") }
+        let (data, response) = try await Self.session.data(for: get)
+        if (response as? HTTPURLResponse)?.statusCode == 304 { return nil }
+        let http = try Self.checked(response, data: data)
+        return (try JSONDecoder().decode(DeckLibrary.self, from: data), data, http.value(forHTTPHeaderField: "ETag"))
     }
 
     func rescanLibrary() async throws {
@@ -749,13 +757,38 @@ enum DeckLibraryCache {
         return try? JSONDecoder().decode(DeckLibrary.self, from: data)
     }
 
-    static func save(_ data: Data, for link: Q2Link) throws {
+    static func save(_ data: Data, etag: String? = nil, for link: Q2Link) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try data.write(to: file(for: link), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        if let etag {
+            try? Data(etag.utf8).write(to: etagFile(for: link), options: .atomic)
+        } else {
+            try? FileManager.default.removeItem(at: etagFile(for: link))
+        }
+    }
+
+    private static func etagFile(for link: Q2Link) -> URL {
+        directory.appending(path: identity(for: link) + ".etag", directoryHint: .notDirectory)
+    }
+
+    /// Deck's ETag for the saved library: sent so an unchanged library isn't sent again.
+    static func etag(for link: Q2Link) -> String? {
+        (try? Data(contentsOf: etagFile(for: link))).map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    /// Deck said the saved library is still its library (304): it counts as read now.
+    static func confirm(for link: Q2Link) {
+        try? FileManager.default.setAttributes([.modificationDate: Date.now], ofItemAtPath: file(for: link).path)
+    }
+
+    /// When the saved library was last read from Deck, or confirmed unchanged.
+    static func savedAt(for link: Q2Link) -> Date? {
+        try? file(for: link).resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
     }
 
     static func forget(_ link: Q2Link) {
         try? FileManager.default.removeItem(at: file(for: link))
+        try? FileManager.default.removeItem(at: etagFile(for: link))
         try? FileManager.default.removeItem(at: coverDirectory(for: link))
         try? FileManager.default.removeItem(at: historyFile(for: link))
     }

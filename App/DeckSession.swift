@@ -233,10 +233,11 @@ final class DeckSession {
         }
     }
 
-    func downloadLibrary(using client: DeckClient) async throws -> (library: DeckLibrary, data: Data) {
+    func downloadLibrary(using client: DeckClient, ifNoneMatch: String? = nil) async throws
+        -> (library: DeckLibrary, data: Data, etag: String?)? {
         let box = BackgroundTaskBox(name: "DeckLibraryDownload")
         defer { box.end() }
-        return try await client.downloadLibrary()
+        return try await client.downloadLibrary(ifNoneMatch: ifNoneMatch)
     }
 
     func syncAlbumCovers(_ library: DeckLibrary, for client: DeckClient) {

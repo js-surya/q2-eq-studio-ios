@@ -932,14 +932,24 @@ struct DeckLibraryView: View {
         let downloadID = UUID()
         navigation.downloadID = downloadID
         do {
-            let result = try await deck.downloadLibrary(using: client)
+            // the saved library's ETag, when it's the one showing: unchanged, Deck sends nothing (304)
+            let known = library.flatMap { _ in DeckLibraryCache.etag(for: client.link) }
+            guard let result = try await deck.downloadLibrary(using: client, ifNoneMatch: known) else {
+                try Task.checkCancellation()
+                guard deck.link == client.link, navigation.downloadID == downloadID, let library else { return }
+                DeckLibraryCache.confirm(for: client.link)
+                deck.rememberLibrary(library, for: client.link)
+                error = nil
+                deck.syncAlbumCovers(library, for: client)
+                return
+            }
             try Task.checkCancellation()
             guard deck.link == client.link, navigation.downloadID == downloadID else { return }
             if !result.library.tracks.isEmpty {
                 navigation.recentSongIDs = DeckLibraryCache.recordSongs(in: result.library, previous: library,
                                                                        for: client.link)
             }
-            try? DeckLibraryCache.save(result.data, for: client.link)
+            try? DeckLibraryCache.save(result.data, etag: result.etag, for: client.link)
             navigation.catalogKey = client.link.key
             navigation.catalog = result.library
             deck.rememberLibrary(result.library, for: client.link)

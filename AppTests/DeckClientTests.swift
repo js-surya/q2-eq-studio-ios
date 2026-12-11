@@ -124,9 +124,19 @@ import Testing
 
     @Test func libraryKeepsTheBytesForTheCache() async throws {
         let deck = try await StubDeck()
-        deck.on("GET", "/api/library", .json(Fixture.library))
-        let (library, data) = try await deck.client.downloadLibrary()
-        #expect(library.tracks.count == 1 && data == Data(Fixture.library.utf8))
+        deck.on("GET", "/api/library", .json(Fixture.library, headers: ["ETag": "\"a1b2\""]))
+        let download = try #require(try await deck.client.downloadLibrary())
+        #expect(download.library.tracks.count == 1 && download.data == Data(Fixture.library.utf8))
+        #expect(download.etag == "\"a1b2\"")
+        #expect(deck.requests.first?.header("If-None-Match") == nil)
+    }
+
+    @Test func anUnchangedLibraryIsntSentAgain() async throws {
+        // the saved library's ETag: Deck answers 304 with nothing, and the app keeps what it has
+        let deck = try await StubDeck()
+        deck.on("GET", "/api/library", StubDeck.Reply(status: 304, headers: ["ETag": "\"a1b2\""]))
+        #expect(try await deck.client.downloadLibrary(ifNoneMatch: "\"a1b2\"") == nil)
+        #expect(deck.requests.first?.header("If-None-Match") == "\"a1b2\"")
     }
 
     @Test func rescan() async throws {
