@@ -45,6 +45,8 @@ struct DeckNowPlaying: View {
     @State private var scrub: Double?
     @State private var seeking = false
     @State private var volumeDraft: Double?
+    /// an iPad held upright: the cover's width, which the titles and controls take (#15)
+    @State private var coverColumn: CGFloat?
     @State private var settingVolume = false
     @State private var lastShuffleMode = 1
     private let shuffleModes = ["Off", "All Songs", "Songs in Album", "Albums", "Albums and Songs"]
@@ -431,13 +433,18 @@ struct DeckNowPlaying: View {
                                 Spacer(minLength: widePortrait ? 10 : 0)
                             }
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .onGeometryChange(for: CGFloat?.self) { geometry in
+                                widePortrait ? min((geometry.size.width * 0.76).rounded(), max(0, geometry.size.width - 44),
+                                                   max(0, geometry.size.height - 16)) : nil
+                            } action: { coverColumn = $0 }
                         }
                         trackDetails(track, position: position, companion: companion)
-                            .frame(maxWidth: 460)
+                            .frame(maxWidth: widePortrait ? coverColumn ?? 460 : 460)
                             .padding(.horizontal, 28)
                             .padding(.top, 8)
                     }
-                    controls(position: position, companion: companion)
+                    controls(position: position, companion: companion,
+                             column: widePortrait && !fullLyrics && !phoneLayout ? coverColumn : nil)
                 }
             } else {
                 ContentUnavailableView("Nothing Playing", systemImage: "play.circle",
@@ -791,7 +798,9 @@ struct DeckNowPlaying: View {
         return lyrics.lines.lastIndex { $0.ms <= position }
     }
 
-    private func controls(position: Int, companion: Bool) -> some View {
+    /// column: the cover's width on an iPad held upright, which the slider, times, transport and
+    /// volume line up with, as Apple Music's do; nil: the narrow column of the other layouts.
+    private func controls(position: Int, companion: Bool, column: CGFloat? = nil) -> some View {
         let duration = max(0, deck.playback?.lenMs ?? 0)
         let playing = deck.playback?.status == "playing"
         return VStack(spacing: 4) {
@@ -808,7 +817,7 @@ struct DeckNowPlaying: View {
                 }
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
-                transportButtons(playing: playing, compact: companion)
+                transportButtons(playing: playing, compact: companion, wide: column != nil)
             }
             .padding(.horizontal, 8)
 
@@ -824,7 +833,7 @@ struct DeckNowPlaying: View {
             }
             .frame(maxWidth: 306)
         }
-        .frame(maxWidth: 476)
+        .frame(maxWidth: column.map { $0 + 16 } ?? 476)  // the slider's own 8 a side: its track meets the cover's edges
         .padding(.horizontal, 20)
         .padding(.top, 4)
         .padding(.bottom, companion ? 4 : 8)
@@ -959,21 +968,27 @@ struct DeckNowPlaying: View {
         .disabled(deck.link == nil)
     }
 
-    private func transportButtons(playing: Bool, compact: Bool = false) -> some View {
+    /// wide: spread across the cover's width (an iPad held upright), shuffle and repeat at its edges
+    private func transportButtons(playing: Bool, compact: Bool = false, wide: Bool = false) -> some View {
         HStack(spacing: 0) {
             if let mode = deck.modes?.shuffle {
                 shuffleButton(mode: mode)
             }
-            HStack(spacing: 8) {
+            if wide { Spacer(minLength: 0) }
+            HStack(spacing: wide ? 0 : 8) {
                 transport("Previous", "backward.fill", "prev", compact: compact)
+                if wide { Spacer(minLength: 8) }
                 transport(playing ? "Pause" : "Play", playing ? "pause.fill" : "play.fill", "toggle", primary: true, compact: compact)
+                if wide { Spacer(minLength: 8) }
                 transport("Next", "forward.fill", "next", compact: compact)
             }
+            .frame(maxWidth: wide ? 360 : nil)
+            if wide { Spacer(minLength: 0) }
             if let mode = deck.modes?.repeatMode {
                 repeatButton(mode: mode)
             }
         }
-        .frame(maxWidth: 360)
+        .frame(maxWidth: wide ? .infinity : 360)
         .frame(maxWidth: .infinity)
         .disabled(!deck.online)
     }

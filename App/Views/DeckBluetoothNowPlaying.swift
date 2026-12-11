@@ -10,6 +10,8 @@ struct DeckBluetoothNowPlaying: View {
     @State private var cover: UIImage?
     @State private var cachedLibrary: DeckLibrary?
     @State private var volumeDraft: Double?
+    /// an iPad held upright: the cover's width, which the titles and controls take (#15)
+    @State private var coverColumn: CGFloat?
     @State private var lastVolumeSentAt: ContinuousClock.Instant = .now - .seconds(1)
 
     private var remote: SyncLinkRemote { deck.syncLink }
@@ -105,12 +107,13 @@ struct DeckBluetoothNowPlaying: View {
                         Spacer(minLength: 0)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .onChange(of: widePortrait ? coverSize : nil, initial: true) { _, size in coverColumn = size }
                 }
                 titles
-                    .frame(maxWidth: 460)
+                    .frame(maxWidth: widePortrait ? coverColumn ?? 460 : 460)
                     .padding(.horizontal, 28)
                     .padding(.top, widePortrait ? 8 : 4)
-                controls(compact: false)
+                controls(compact: false, column: widePortrait ? coverColumn : nil)
                 Spacer(minLength: widePortrait ? 24 : 52)
                     .frame(maxHeight: widePortrait ? 40 : 68)
             }
@@ -270,7 +273,7 @@ struct DeckBluetoothNowPlaying: View {
         }
     }
 
-    private func controls(compact: Bool) -> some View {
+    private func controls(compact: Bool, column: CGFloat? = nil) -> some View {
         let duration = max(0, remote.durationSeconds)
         let elapsed = duration > 0 ? min(max(0, remote.elapsedSeconds), duration) : max(0, remote.elapsedSeconds)
         let progress = duration > 0 ? Double(elapsed) / Double(duration) : 0
@@ -304,7 +307,7 @@ struct DeckBluetoothNowPlaying: View {
                         remote.skip(forward: true)
                     }
                 }
-                .frame(maxWidth: 360)
+                .frame(maxWidth: column.map { $0 * 0.6 } ?? 360)
                 .frame(maxWidth: .infinity)
                 .disabled(remote.trackTitle == nil)
             }
@@ -314,7 +317,7 @@ struct DeckBluetoothNowPlaying: View {
                     .padding(.horizontal, 12)
             }
         }
-        .frame(maxWidth: 476)
+        .frame(maxWidth: column.map { $0 + 16 } ?? 476)  // the cover's width on an iPad held upright (#15)
         .padding(.horizontal, 20)
         .padding(.top, 4)
         .padding(.bottom, compact ? 4 : 8)
