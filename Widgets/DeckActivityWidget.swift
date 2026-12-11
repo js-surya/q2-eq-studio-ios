@@ -251,6 +251,11 @@ struct DeckActivityWidget: Widget {
         let primary: Color = isLockScreen ? .primary : .white
         if context.state.title != nil {
             HStack(spacing: 0) {
+                // the Q2's volume from the Lock Screen (#15); the Dynamic Island keeps the three
+                if isLockScreen {
+                    control("Volume Down", symbol: "speaker.minus.fill", action: .volumeDown,
+                            isBluetooth: context.state.isBluetooth, tint: primary.opacity(0.75), size: 15)
+                }
                 control("Previous Track", symbol: "backward.fill", action: .prev,
                         isBluetooth: context.state.isBluetooth, tint: primary)
                 control(
@@ -263,6 +268,10 @@ struct DeckActivityWidget: Widget {
                 )
                 control("Next Track", symbol: "forward.fill", action: .next,
                         isBluetooth: context.state.isBluetooth, tint: primary)
+                if isLockScreen {
+                    control("Volume Up", symbol: "speaker.plus.fill", action: .volumeUp,
+                            isBluetooth: context.state.isBluetooth, tint: primary.opacity(0.75), size: 15)
+                }
             }
             .frame(maxWidth: .infinity)
         } else {
@@ -280,10 +289,10 @@ struct DeckActivityWidget: Widget {
     }
 
     private func control(_ title: String, symbol: String, action: DeckActivityAction, primary: Bool = false,
-                         isBluetooth: Bool? = nil, tint: Color = .white) -> some View {
+                         isBluetooth: Bool? = nil, tint: Color = .white, size: CGFloat? = nil) -> some View {
         Button(intent: DeckPlaybackIntent(action, isBluetooth: isBluetooth)) {
             Image(systemName: symbol)
-                .font(.system(size: primary ? 26 : 19, weight: .semibold))
+                .font(.system(size: size ?? (primary ? 26 : 19), weight: .semibold))
                 .foregroundStyle(tint)
                 .frame(maxWidth: .infinity, minHeight: 40)
                 .contentShape(Rectangle())

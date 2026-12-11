@@ -115,6 +115,12 @@ final class DeckLiveActivity {
         DeckActivityArtworkStore.store(image)
     }
 
+    /// A Lock Screen volume press (#15): 5% of the Q2's range, at least one step, down or up.
+    nonisolated static func volumeStep(max: Int, up: Bool) -> Int {
+        let step = Swift.max(1, (max + 10) / 20)
+        return up ? step : -step
+    }
+
     func run(_ action: DeckActivityAction, trackID: String?, isBluetooth: Bool?) async throws {
         guard UserDefaults.standard.object(forKey: Self.preferenceKey) as? Bool != false else { return }
         let backgroundTask = BackgroundTaskBox(name: "DeckLiveActivityAction")
@@ -142,6 +148,9 @@ final class DeckLiveActivity {
             case .toggle: await deck.syncLink.togglePlayback()?.value
             case .prev: await deck.syncLink.skip(forward: false)?.value
             case .next: await deck.syncLink.skip(forward: true)?.value
+            case .volumeDown, .volumeUp:
+                let link = deck.syncLink
+                link.setVolume(link.volume + Self.volumeStep(max: link.maxVolume, up: action == .volumeUp))
             case .disconnect, .favourite: break
             }
             try? await Task.sleep(for: .milliseconds(250))
@@ -164,6 +173,13 @@ final class DeckLiveActivity {
                 } else {
                     fresh = before
                 }
+            } else if action == .volumeDown || action == .volumeUp {
+                // the Q2's own level, read fresh: the app's may be stale after a while locked
+                let before = try await client.playbackSnapshot()
+                guard deck.wifiLink == link, let volume = before.volume, volume.max > 0 else { return }
+                let level = volume.level + Self.volumeStep(max: volume.max, up: action == .volumeUp)
+                try await client.command(DeckCommand(op: "volume", level: min(volume.max, max(0, level))))
+                fresh = try await client.playbackSnapshot()
             } else {
                 try await client.command(DeckCommand(op: action.rawValue))
                 fresh = try await client.playbackSnapshot()

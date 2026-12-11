@@ -2,12 +2,13 @@
 import AppIntents
 
 enum DeckActivityAction: String, AppEnum {
-    case prev, toggle, next, favourite, disconnect
+    case prev, toggle, next, favourite, disconnect, volumeDown, volumeUp
 
     static var typeDisplayRepresentation: TypeDisplayRepresentation { "Deck Action" }
     static var caseDisplayRepresentations: [Self: DisplayRepresentation] {
         [.prev: "Previous Track", .toggle: "Play or Pause", .next: "Next Track",
-         .favourite: "Toggle Favourite", .disconnect: "Disconnect Q2"]
+         .favourite: "Toggle Favourite", .disconnect: "Disconnect Q2",
+         .volumeDown: "Volume Down", .volumeUp: "Volume Up"]
     }
 }
 

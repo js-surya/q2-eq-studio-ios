@@ -455,7 +455,10 @@ struct DeckNowPlaying: View {
         GeometryReader { space in
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    playerCover(size: min(380, max(140, space.size.height * 0.68), max(0, space.size.width - 56)))
+                    // as wide as the screen allows, 24 points a side as Apple Music's, and as tall as
+                    // the space leaves beside the lyric line under it (#15)
+                    let reserve: CGFloat = previewLine(position: position) == nil ? 40 : 96
+                    playerCover(size: min(440, max(140, space.size.height - reserve), max(0, space.size.width - 48)))
                         .frame(maxWidth: .infinity)
                         .padding(.top, min(22, space.size.height * 0.04))
                     Spacer(minLength: 14)
@@ -465,7 +468,7 @@ struct DeckNowPlaying: View {
                     }
                 }
                 .frame(maxWidth: 500)
-                .padding(.horizontal, 28)
+                .padding(.horizontal, 24)
                 .padding(.top, 14)
                 .padding(.bottom, 8)
                 .frame(maxWidth: .infinity, minHeight: space.size.height, alignment: .top)

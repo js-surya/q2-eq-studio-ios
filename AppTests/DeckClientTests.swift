@@ -302,3 +302,11 @@ import Testing
         #expect(StudioWorkspace.startup(from: saved) == workspace)
     }
 }
+
+@Suite struct LockScreenVolumeTests {
+    @Test(arguments: [(100, 5), (30, 2), (15, 1), (1, 1), (0, 1)])
+    func aPressIsFivePercentOfTheRange(max: Int, step: Int) {
+        #expect(DeckLiveActivity.volumeStep(max: max, up: true) == step)
+        #expect(DeckLiveActivity.volumeStep(max: max, up: false) == -step)
+    }
+}
