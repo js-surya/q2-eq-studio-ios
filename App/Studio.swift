@@ -68,6 +68,7 @@ final class Studio {
         didSet { UserDefaults.standard.set(rate, forKey: "eq.rate"); work() }
     }
     var showSettings = false // the EQ tab's gear, on an iPhone and an iPad
+    var settingsOpen = false // a tab's Settings is open (pushed or a sheet): Deck keeps its view under it (#4)
     var tabSwitched = 0 // a tab was left: its Settings page closes, so the tab opens on its own page again (#3)
     var pasteAsked = false // the EQ tab's menu: the Paste sheet
     var cardAsked: String? // ⌘S or ⌘O from anywhere: the Card tab saves or opens

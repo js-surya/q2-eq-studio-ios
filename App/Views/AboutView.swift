@@ -555,6 +555,7 @@ private struct SettingsButton: ViewModifier {
             .onChange(of: studio.showSettings) { if studio.showSettings { open = true; studio.showSettings = false } }
             // Leaving the tab closes it: back on the tab, its own page shows, not Settings (#3).
             .onChange(of: studio.tabSwitched) { if open { open = false } }
+            .onChange(of: open) { studio.settingsOpen = open }
             .onAppear { if studio.showSettings { open = true; studio.showSettings = false } }
     }
 }

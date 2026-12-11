@@ -13,6 +13,10 @@ struct DeckWorkspace: View {
     @State private var libraryPlayer: LibraryPlayer?
     @State private var openedNowPlaying = false
     @State private var hidesLibraryBar = false
+    /// Now Playing or the Library, held while Settings is open over the tab: SyncLink connecting from
+    /// its page swapped the view under it and took Settings away (#4)
+    @State private var heldNowPlaying: Bool?
+    @Environment(Studio.self) private var studio
 
     private enum LibraryPlayer: Hashable, Identifiable {
         case wifi, bluetooth
@@ -21,7 +25,7 @@ struct DeckWorkspace: View {
 
     var body: some View {
         Group {
-            if phoneLibrary || (!deck.syncLink.connected && (deck.online || (openedNowPlaying && deck.link != nil))) {
+            if heldNowPlaying ?? wantsNowPlaying {
                 DeckNowPlaying(deck: deck, workspace: $selection, libraryNavigation: navigation,
                                openPairing: { pairing = true }, openPhoneLibrary: { phoneLibrary = true })
             } else {
@@ -31,6 +35,7 @@ struct DeckWorkspace: View {
         .onChange(of: deck.online, initial: true) {
             if deck.online { openedNowPlaying = true }
         }
+        .onChange(of: studio.settingsOpen) { heldNowPlaying = studio.settingsOpen ? wantsNowPlaying : nil }
         .onChange(of: deck.link) { openedNowPlaying = deck.online }
         .onChange(of: deck.savedLink?.key) {
             navigation.path = []
@@ -108,6 +113,10 @@ struct DeckWorkspace: View {
                 deck.syncLink.clearPlayError()
             }
         } message: { Text(deck.commandIssue ?? deck.syncLink.playError ?? "") }
+    }
+
+    private var wantsNowPlaying: Bool {
+        phoneLibrary || (!deck.syncLink.connected && (deck.online || (openedNowPlaying && deck.link != nil)))
     }
 
     @ViewBuilder private func libraryBar(fromLibrarySheet: Bool) -> some View {
@@ -652,10 +661,7 @@ struct DeckLibraryView: View {
                         }
                     }
                     if deck.syncLink.connected {
-                        Section {
-                            Label("Bluetooth control connected", systemImage: "antenna.radiowaves.left.and.right")
-                                .font(.footnote).foregroundStyle(.secondary)
-                        }
+                        // the bar at the bottom says SyncLink: a row here pushed the list down as it came (#4)
                     } else if !deck.online {
                         Section {
                             Label("Saved library. Connect to your Q2 to play.", systemImage: "externaldrive")
@@ -734,8 +740,7 @@ struct DeckLibraryView: View {
                     .font(.footnote)
             }
             if deck.syncLink.connected {
-                Label("Bluetooth control connected", systemImage: "antenna.radiowaves.left.and.right")
-                    .font(.footnote).foregroundStyle(.secondary)
+                // the bar at the bottom says SyncLink: a row here pushed the list down as it came (#4)
             } else if !deck.online {
                 Label("Saved library. Connect to your Q2 to play.", systemImage: "externaldrive")
                     .font(.footnote).foregroundStyle(.secondary)
