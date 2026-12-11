@@ -2030,21 +2030,32 @@ private struct DeckQueueInsertMenu: View {
     @State private var error: String?
 
     var body: some View {
+        // Over SyncLink (or with Deck away) the queue is Deck's alone, but going to the album or artist
+        // reads the saved library: the menu still opens, and says what needs Wi-Fi (#13).
+        let online = deck.online
         Menu {
-            if playTrack {
-                Button("Play", systemImage: "play.fill") {
-                    Task { await deck.send(DeckCommand(op: "play", tracks: tracks)) }
+            if online {
+                if playTrack {
+                    Button("Play", systemImage: "play.fill") {
+                        Task { await deck.send(DeckCommand(op: "play", tracks: tracks)) }
+                    }
                 }
+                Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") { insert("next") }
+                Button("Add to Queue", systemImage: "text.badge.plus") { insert("end") }
             }
-            Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") { insert("next") }
-            Button("Add to Queue", systemImage: "text.badge.plus") { insert("end") }
             if let deckNavigation, (albumID != nil || artistID != nil) {
-                Divider()
+                if online { Divider() }
                 if let albumID {
                     Button("Go to Album", systemImage: "square.stack") { deckNavigation.path.append(.album(albumID)) }
                 }
                 if let artistID {
                     Button("Go to Artist", systemImage: "person") { deckNavigation.path.append(.artist(artistID)) }
+                }
+            }
+            if !online {
+                Section {
+                    Button("Play Next and Add to Queue need Deck on Wi-Fi", systemImage: "wifi") {}
+                        .disabled(true)
                 }
             }
         } label: {
@@ -2053,7 +2064,7 @@ private struct DeckQueueInsertMenu: View {
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }
-        .disabled(!deck.online || sending)
+        .disabled(sending)
         .alert("Queue", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("OK") { error = nil }
         } message: { Text(error ?? "") }
