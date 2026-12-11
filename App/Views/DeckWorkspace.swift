@@ -1398,7 +1398,8 @@ private struct DeckArtistAlbumsView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 if !songs.isEmpty {
-                    DeckPlayButtons(deck: deck, tracks: songs, showsQueueMenu: true)
+                    DeckPlayButtons(deck: deck, tracks: songs, showsQueueMenu: true,
+                                    onPlay: { await deck.playArtist(artist, tracks: songs, library: library) })
                         .frame(maxWidth: 306)
                         .padding(.top, 2)
                 }
@@ -1466,7 +1467,8 @@ private struct DeckArtistSongsView: View {
         }
         .basePalette()
         .scrollDismissesKeyboard(.interactively)
-        .deckBrowsePlayHeader(artist.name, summary: DeckLibrary.durationSummary(for: songs), deck: deck, tracks: songs) {
+        .deckBrowsePlayHeader(artist.name, summary: DeckLibrary.durationSummary(for: songs), deck: deck, tracks: songs,
+                              onPlay: { await deck.playArtist(artist, tracks: songs, library: library) }) {
             if !songs.isEmpty {
                 DeckBrowseSearch(text: $search, prompt: "Search songs")
             }

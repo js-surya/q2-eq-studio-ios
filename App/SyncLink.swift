@@ -67,6 +67,8 @@ final class SyncLinkRemote: NSObject {
     @ObservationIgnored private var sequence: UInt32 = 99
     @ObservationIgnored private var statusStamp: UInt32?
     @ObservationIgnored private var trackSearch: (stamp: UInt32, lookup: TrackLookup)?
+    /// An artist's songs asked for (playArtist): what to do if the Q2 starts none
+    @ObservationIgnored private var artistPlay: (@MainActor () -> Void)?
     @ObservationIgnored private var incoming: [UInt8] = []
     @ObservationIgnored private var outgoing: [Data] = []
 
@@ -203,6 +205,27 @@ final class SyncLinkRemote: NSObject {
 
     func playAlbum(path: String, title: String, paths: Set<String>) {
         play(path: path, using: .album(title: title, paths: paths))
+    }
+
+    /// Every song the Q2 files under artist, in the Q2's own order (a play request of type 9, the
+    /// artist in its keyword, from the first): the artist page's Play (#12). For an artist it doesn't
+    /// know the Q2 sends a notice (0x1a, "File Not Found"), and fallback runs then, or after 4 s with
+    /// neither that nor a new queue. path: a song of the artist's, sent as the Q2's own app sends one.
+    func playArtist(_ artist: String, path: String, fallback: @escaping @MainActor () -> Void) {
+        let name = artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard connected, playRequest == nil, artistPlay == nil, !name.isEmpty, path.hasPrefix("/mnt/mmc/") else {
+            return fallback()
+        }
+        artistPlay = fallback
+        playError = nil
+        send(0x18, payload: SyncLinkArtist.play(name, path: path))
+        playTimeout?.cancel()
+        playTimeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled, let self, let fallback = self.artistPlay else { return }
+            self.artistPlay = nil
+            fallback()
+        }
     }
 
     /// The song as the Q2's own Folder page plays it: the whole folder is the queue. The Q2 is asked
@@ -485,6 +508,11 @@ final class SyncLinkRemote: NSObject {
                 }
             } else if kind == 3 && (command == 0x25 || (command == 0x24 && stamp == statusStamp)) {
                 if command == 0x24 { statusStamp = nil }
+                // a new queue (its size, field 3) after an artist's songs were asked for: they play
+                if command == 0x25, artistPlay != nil, SyncLinkMessage.integer(3, in: payload) != nil {
+                    artistPlay = nil
+                    playTimeout?.cancel()
+                }
                 // SyncLink omits field 1 for the default (playing) state.
                 isPlaying = (SyncLinkMessage.integer(1, in: payload) ?? 0) == 0
             } else if (command == 0x07 && kind == 3) || (command == 0x0a && (kind == 3 || kind == 0x40)) {
@@ -507,6 +535,11 @@ final class SyncLinkRemote: NSObject {
                 }
             } else if command == 0x19 {
                 send(0x0b)
+            } else if command == 0x1a, kind == 5, let fallback = artistPlay {
+                // the Q2's notice ("File Not Found") for an artist it doesn't know: the fallback now
+                artistPlay = nil
+                playTimeout?.cancel()
+                fallback()
             }
         }
     }
@@ -739,5 +772,17 @@ enum SyncLinkFolder {
 
     static func play(_ path: String, index: Int) -> [UInt8] {
         SyncLinkMessage.number(1, 16) + SyncLinkMessage.string(3, path) + SyncLinkMessage.number(4, UInt64(index))
+    }
+}
+
+/// An artist's songs over SyncLink (handlePlayUrlResponse in V1.39's demo, type 9: getMusicBySonger,
+/// played with startPlayClassSong): the Q2 makes the list and plays the entry at field 4. Its order is
+/// the Q2's own (a Q2 gave "Speak to Me", "The Great Gig in the Sky", "Breathe" for 0, 1, 2), and no
+/// request lists it, so only the first is asked for. A Q2 took these bytes and queued the artist's 18
+/// songs.
+enum SyncLinkArtist {
+    static func play(_ artist: String, path: String) -> [UInt8] {
+        SyncLinkMessage.number(1, 9) + SyncLinkMessage.blob(2, SyncLinkMessage.string(2, artist))
+            + SyncLinkMessage.string(3, path) + SyncLinkMessage.number(4, 0)
     }
 }

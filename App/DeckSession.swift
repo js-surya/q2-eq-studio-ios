@@ -430,6 +430,16 @@ final class DeckSession {
         await playSongs(tracks, startingAt: index)
     }
 
+    /// An artist page's Play: on Wi-Fi Deck queues their songs in the library's order; over SyncLink the
+    /// Q2 plays every song it files under the artist, in its own order, or, when it starts none (it
+    /// knows the artist by another name), the first song's album (#12).
+    func playArtist(_ artist: DeckLibrary.Artist, tracks: [DeckLibrary.Track], library: DeckLibrary) async {
+        guard syncLink.connected, let path = tracks.first?.cardPath else { return await playSongs(tracks) }
+        syncLink.playArtist(artist.name, path: path) { [weak self] in
+            Task { await self?.playArtistSong(tracks, startingAt: 0, library: library) }
+        }
+    }
+
     /// A song of a folder (Library → Folders): over SyncLink the Q2 plays the folder as its own Folder
     /// page does, the folder its queue (#17); on Wi-Fi Deck queues the folder's songs.
     func playFolder(_ tracks: [DeckLibrary.Track], startingAt index: Int) async {
