@@ -493,14 +493,15 @@ struct DeckNowPlaying: View {
     }
 
     private func trackDetails(_ track: DeckTrack, position: Int, companion: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            titles(track)
+        // the lyric line right under the cover, then the song: as the iPhone's player has it
+        VStack(alignment: .leading, spacing: 14) {
             if let line = previewLine(position: position) {
                 previewLyrics(line) {
                     if companion { panel = .lyrics }
                     else { toggleLyrics() }
                 }
             }
+            titles(track)
         }
     }
 
