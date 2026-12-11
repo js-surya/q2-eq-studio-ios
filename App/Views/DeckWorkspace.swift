@@ -658,6 +658,12 @@ struct DeckLibraryView: View {
         let letterEntries = albumLetterEntries(for: albums, in: library)
         return ScrollViewReader { proxy in
             List {
+                // the search field is the list's first row, under the large title: pinned above the list
+                // (a safe-area inset), the title wasn't drawn unless a status row came first
+                DeckBrowseSearch(text: $navigation.search, prompt: "Albums, artists and songs")
+                    .listRowInsets(EdgeInsets(top: 0, leading: -4, bottom: 0, trailing: -4))  // the rows' 16-point margins
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
                 Group {
                     if deck.online, let coverSync = deck.coverSync {
                         Section {
@@ -707,9 +713,6 @@ struct DeckLibraryView: View {
                 .listRowBackground(Color.rowBackgroundBase)
             }
             .basePalette()
-            .safeAreaInset(edge: .top, spacing: 0) {
-                DeckBrowseSearch(text: $navigation.search, prompt: "Albums, artists and songs")
-            }
             .scrollDismissesKeyboard(.interactively)
             .contentMargins(.bottom, 76, for: .scrollContent)
             .refreshable {
