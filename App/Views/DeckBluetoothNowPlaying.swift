@@ -10,6 +10,7 @@ struct DeckBluetoothNowPlaying: View {
     @State private var cover: UIImage?
     @State private var cachedLibrary: DeckLibrary?
     @State private var volumeDraft: Double?
+    @State private var scrub: Double? // seconds while the position is dragged (#14)
     /// an iPad held upright: the cover's width, which the titles and controls take (#15)
     @State private var coverColumn: CGFloat?
     @State private var lastVolumeSentAt: ContinuousClock.Instant = .now - .seconds(1)
@@ -275,17 +276,33 @@ struct DeckBluetoothNowPlaying: View {
 
     private func controls(compact: Bool, column: CGFloat? = nil) -> some View {
         let duration = max(0, remote.durationSeconds)
-        let elapsed = duration > 0 ? min(max(0, remote.elapsedSeconds), duration) : max(0, remote.elapsedSeconds)
+        let live = duration > 0 ? min(max(0, remote.elapsedSeconds), duration) : max(0, remote.elapsedSeconds)
+        let elapsed = scrub.map { Int($0) } ?? live
         let progress = duration > 0 ? Double(elapsed) / Double(duration) : 0
+        let canSeek = remote.connected && duration > 0
         return VStack(spacing: 4) {
             VStack(spacing: compact ? 2 : 4) {
-                DeckSliderTrack(progress: progress, tracking: false, fill: .primary.opacity(0.86),
-                                onChange: { _ in }, onEnd: { _ in })
+                // SyncLink seeks in seconds (SyncLinkRemote.seek): dragged, then sent as the finger lifts
+                DeckSliderTrack(progress: progress, tracking: scrub != nil, fill: .primary.opacity(0.86)) { fraction in
+                    if canSeek { scrub = fraction * Double(duration) }
+                } onEnd: { fraction in
+                    guard canSeek else { return }
+                    remote.seek(to: Int(fraction * Double(duration)))
+                    scrub = nil
+                }
                     .frame(height: 32)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("Playback Position")
                     .accessibilityValue(duration > 0 ? "\(time(elapsed)) of \(time(duration))" : time(elapsed))
-                    .disabled(true)
+                    .accessibilityAdjustableAction { direction in
+                        guard canSeek else { return }
+                        switch direction {
+                        case .increment: remote.seek(to: live + 10)
+                        case .decrement: remote.seek(to: live - 10)
+                        @unknown default: break
+                        }
+                    }
+                    .disabled(!canSeek)
                 HStack {
                     Text(time(elapsed))
                     Spacer()

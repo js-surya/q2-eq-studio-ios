@@ -351,6 +351,17 @@ final class SyncLinkRemote: NSObject {
         return scheduleStatusRefresh(includeTrack: true)
     }
 
+    /// Seek to a position in seconds (PlaySeekReq, 0x16: field 1 the seconds; a Q2 took 60 and played
+    /// on from 1:00). Kept inside the song: past its end the Q2 goes to the next one (#14).
+    @discardableResult
+    func seek(to seconds: Int) -> Task<Void, Never>? {
+        guard connected, durationSeconds > 0 else { return nil }
+        let at = min(max(0, seconds), max(0, durationSeconds - 1))
+        elapsedSeconds = at
+        send(0x16, payload: SyncLinkMessage.number(1, UInt64(at)))
+        return scheduleStatusRefresh(includeTrack: false)
+    }
+
     func setVolume(_ value: Int) {
         guard connected, hasVolume, maxVolume > 0 else { return }
         let clamped = min(maxVolume, max(0, value))
