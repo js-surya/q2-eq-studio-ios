@@ -172,7 +172,9 @@ final class DeckSession {
                 wifiOnline = false
                 hasDeckState = true
                 if !syncLink.connected {
-                    scheduleBluetoothAutoConnect(immediate: true)
+                    // a request that failed as the app went to the background isn't Wi-Fi gone: give
+                    // Deck its moment before Bluetooth, which coming back would then have to drop
+                    scheduleBluetoothAutoConnect(immediate: UIApplication.shared.applicationState == .active)
                 }
                 if case DeckError.signIn = error {
                     playbackIssue = error.localizedDescription

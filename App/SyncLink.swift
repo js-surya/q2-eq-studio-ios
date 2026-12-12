@@ -64,6 +64,10 @@ final class SyncLinkRemote: NSObject {
     var isAttemptingAutoReconnect: Bool { !connected && silentReconnect }
 
     @ObservationIgnored private var silentReconnect = false
+    /// Wi-Fi came back while a quiet reconnect was still setting the link up: finish the setup, then
+    /// leave. The Q2's own Bluetooth server (libSL) crashes, and the Q2 restarts, when a link is dropped
+    /// halfway through its setup.
+    @ObservationIgnored private var leaveWhenReady = false
 
     @ObservationIgnored private var manager: CBCentralManager?
     @ObservationIgnored private var discovered: [UUID: CBPeripheral] = [:]
@@ -141,7 +145,24 @@ final class SyncLinkRemote: NSObject {
 
     func cancelPendingAutoConnect() {
         guard !connected, silentReconnect else { return }
+        // a link that's up is mid-setup: dropping it now takes the Q2 down
+        if peripheral?.state == .connected {
+            leaveWhenReady = true
+            return
+        }
         disconnect()
+    }
+
+    /// The setup is done on both sides: leave a moment later, quietly.
+    private func leaveAfterSetup() {
+        leaveWhenReady = false
+        discoveryTimeout?.cancel()
+        let link = peripheral
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard let self, self.peripheral === link, !self.connected else { return }
+            self.disconnect()
+        }
     }
 
     func connect(to device: Device) {
@@ -184,6 +205,7 @@ final class SyncLinkRemote: NSObject {
         replies.removeAll()
         playlistIDs.removeAll()
         silentReconnect = false
+        leaveWhenReady = false
         discoveryTimeout?.cancel()
         playTimeout?.cancel()
         statusRefresh?.cancel()
@@ -613,7 +635,9 @@ final class SyncLinkRemote: NSObject {
                 waiting.resume(returning: payload)
                 continue
             }
-            if command == 0x02, kind == 1, !connected {
+            if command == 0x02, kind == 1, !connected, leaveWhenReady {
+                leaveAfterSetup()
+            } else if command == 0x02, kind == 1, !connected {
                 discoveryTimeout?.cancel()
                 silentReconnect = false
                 connected = true
@@ -736,7 +760,17 @@ extension SyncLinkRemote: @preconcurrency CBCentralManagerDelegate, @preconcurre
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         guard self.peripheral === peripheral else { return }
-        peripheral.discoverServices([Self.service])
+        guard silentReconnect else {
+            peripheral.discoverServices([Self.service])
+            return
+        }
+        // a quiet reconnect connects the moment the Q2 is seen, which after a restart can be before its
+        // player is ready for SyncLink: give it a moment first
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard let self, self.peripheral === peripheral, peripheral.state == .connected else { return }
+            peripheral.discoverServices([Self.service])
+        }
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
