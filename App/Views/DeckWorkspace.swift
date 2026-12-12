@@ -760,15 +760,10 @@ struct DeckLibraryView: View {
                 if dynamicTypeSize.isAccessibilitySize {
                     VStack(alignment: .leading, spacing: 8) { categories() }
                 } else {
-                    ViewThatFits(in: .horizontal) {
-                        HStack { categories() }
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack { offlineCategories() }
-                            if deck.online {
-                                HStack { onlineCategories() }
-                            }
-                        }
-                    }
+                    // as many rows as the chips need, each whole: on a narrow screen (an iPhone Duo's)
+                    // a row of four was squeezed to "A…", "Son…"
+                    DeckChipFlow(spacing: 8) { categories() }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
         }
@@ -2302,5 +2297,47 @@ struct DeckRow: View {
                 if !subtitle.isEmpty { Text(subtitle).font(.subheadline).foregroundStyle(.secondary) }
             }
         } icon: { Image(systemName: icon).foregroundStyle(.secondary) }
+    }
+}
+
+/// Chips left to right, onto the next row when the next one doesn't fit, never squeezed.
+private struct DeckChipFlow: Layout {
+    var spacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let rows = arrange(subviews, width: proposal.width ?? .infinity)
+        return CGSize(width: rows.map(\.width).max() ?? 0,
+                      height: rows.reduce(0) { $0 + $1.height } + spacing * CGFloat(max(0, rows.count - 1)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for row in arrange(subviews, width: bounds.width) {
+            var x = bounds.minX
+            for index in row.indices {
+                let size = subviews[index].sizeThatFits(.unspecified)
+                subviews[index].place(at: CGPoint(x: x, y: y + (row.height - size.height) / 2), proposal: .unspecified)
+                x += size.width + spacing
+            }
+            y += row.height + spacing
+        }
+    }
+
+    private struct Row { var indices: [Int] = []; var width: CGFloat = 0; var height: CGFloat = 0 }
+
+    private func arrange(_ subviews: Subviews, width: CGFloat) -> [Row] {
+        var rows = [Row()]
+        for index in subviews.indices {
+            let size = subviews[index].sizeThatFits(.unspecified)
+            let needed = rows[rows.count - 1].indices.isEmpty ? size.width : rows[rows.count - 1].width + spacing + size.width
+            if needed > width, !rows[rows.count - 1].indices.isEmpty {
+                rows.append(Row())
+            }
+            let gap = rows[rows.count - 1].indices.isEmpty ? 0 : spacing
+            rows[rows.count - 1].indices.append(index)
+            rows[rows.count - 1].width += gap + size.width
+            rows[rows.count - 1].height = max(rows[rows.count - 1].height, size.height)
+        }
+        return rows
     }
 }
