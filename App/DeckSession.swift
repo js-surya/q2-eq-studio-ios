@@ -21,6 +21,8 @@ final class DeckSession {
     var q2AccentColor: Color? { BandColor.q2Accent(from: q2AccentHex) }
     private(set) var playback: DeckPlayback?
     private(set) var lyrics: DeckLyrics?
+    /// where lyrics came from: the card through Deck, or LRCLIB for a song with none there
+    private(set) var lyricsSource: SongLyrics.Source = .card
     private(set) var lyricsError: String?
     private(set) var cover: UIImage?
     private(set) var activityArtwork: DeckActivityArtwork?
@@ -143,6 +145,7 @@ final class DeckSession {
         track = nil
         playback = nil
         lyrics = nil
+        lyricsSource = .card
         lyricsError = nil
         cover = nil
         activityArtwork = nil
@@ -204,6 +207,7 @@ final class DeckSession {
         if full || state.includesTrack {
             if track?.id != state.track?.id || track?.art != state.track?.art {
                 lyrics = nil
+                lyricsSource = .card
                 lyricsError = nil
                 cover = nil
                 activityArtwork = nil
@@ -397,7 +401,7 @@ final class DeckSession {
     func loadMedia() async {
         let generation = mediaID
         guard let client, let track else { return }
-        async let captions: Void = loadLyrics(for: track.id, from: client, generation: generation)
+        async let captions: Void = loadLyrics(for: track, from: client, generation: generation)
         if let path = track.art {
             if let data = DeckLibraryCache.cover(path, size: DeckLibraryCache.thumbnailSize, for: client.link, offline: false),
                let cachedCover = UIImage(data: data) {
@@ -418,16 +422,36 @@ final class DeckSession {
         await captions
     }
 
-    private func loadLyrics(for id: String?, from client: DeckClient, generation: UUID) async {
-        guard let id, !id.isEmpty else { return }
+    private func loadLyrics(for track: DeckTrack, from client: DeckClient, generation: UUID) async {
+        guard let id = track.id, !id.isEmpty else { return }
+        var card: DeckLyrics?
         do {
-            let text = try await client.lyrics(for: id)
-            if !Task.isCancelled, mediaID == generation { lyrics = text }
+            card = try await client.lyrics(for: id)
         } catch {
             guard !Task.isCancelled, mediaID == generation else { return }
-            if case DeckError.missing = error { lyrics = DeckLyrics(synced: false, lines: []) }
-            else { lyricsError = "Lyrics couldn't be loaded." }
+            guard case DeckError.missing = error else {
+                lyricsError = "Lyrics couldn't be loaded."
+                return
+            }
         }
+        guard !Task.isCancelled, mediaID == generation else { return }
+        if let card, !card.lines.isEmpty {
+            LyricsStore.saveCard(card, trackID: id)  // for SyncLink, away from Wi-Fi
+            lyrics = card
+            return
+        }
+        // none on the card: LRCLIB's, when Online Lyrics is on
+        let seconds = (playback?.lenMs ?? 0) / 1000
+        if let online = await OnlineLyrics.lyrics(title: track.title, artist: track.artist, album: track.album,
+                                                  seconds: seconds),
+           !online.lines.isEmpty {
+            guard !Task.isCancelled, mediaID == generation else { return }
+            lyricsSource = .lrclib
+            lyrics = online
+            return
+        }
+        guard !Task.isCancelled, mediaID == generation else { return }
+        lyrics = DeckLyrics(synced: false, lines: [])
     }
 
     func send(_ command: DeckCommand) async {

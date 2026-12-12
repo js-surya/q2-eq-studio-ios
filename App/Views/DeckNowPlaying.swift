@@ -632,11 +632,6 @@ struct DeckNowPlaying: View {
                     .disabled(routes.artistID == nil && routes.albumID == nil)
                 }
 
-                if !compact, let format = track.format?.description, !format.isEmpty {
-                    Text(format)
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.tertiary)
-                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contextMenu {
@@ -783,6 +778,7 @@ struct DeckNowPlaying: View {
                             .id(index)
                     } else { title }
                 }
+                if deck.lyricsSource == .lrclib { LRCLIBCredit() }
             }
         } else {
             lyricsPlaceholder
@@ -810,14 +806,8 @@ struct DeckNowPlaying: View {
                     Text(issue).font(.footnote).foregroundStyle(.secondary)
                 }
                 positionSlider(position: position, duration: duration)
-                HStack {
-                    Text(time(position))
-                    Spacer()
-                    Text("−" + time(max(0, duration - position)))
-                        .accessibilityLabel("\(time(max(0, duration - position))) remaining")
-                }
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
+                DeckTimeRow(elapsed: time(position), remaining: time(max(0, duration - position)),
+                            format: deck.track?.format)
                 transportButtons(playing: playing, compact: companion, wide: column != nil)
             }
             .padding(.horizontal, 8)

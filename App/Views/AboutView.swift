@@ -12,6 +12,7 @@ struct SettingsView: View {
     @AppStorage(StudioWorkspace.startupKey) private var savedWorkspace = StudioWorkspace.eq.rawValue
     @AppStorage(DeckLiveActivity.preferenceKey) private var showsDeckActivity = true
     @AppStorage("deck.follow-q2-accent") private var followQ2Accent = false
+    @AppStorage(OnlineLyrics.preferenceKey) private var onlineLyrics = true
     @State private var showAbout = false
 
     private var connectionSummary: String {
@@ -102,6 +103,17 @@ struct SettingsView: View {
                 Toggle(isOn: $studio.showEachBand) {
                     settingLabel("Each Band's Curve", systemImage: "waveform.path")
                 }
+            }
+            .listRowBackground(Color.rowBackgroundBase)
+
+            Section {
+                Toggle(isOn: $onlineLyrics) {
+                    settingLabel("Online Lyrics", systemImage: "quote.bubble")
+                }
+            } header: {
+                Text("Lyrics")
+            } footer: {
+                Text("For a song with no lyrics on the card, Q2 Studio looks them up on LRCLIB (lrclib.net), which sees the song's title, artist, album and length. Lyrics found are kept on this device.")
             }
             .listRowBackground(Color.rowBackgroundBase)
 
@@ -226,7 +238,7 @@ private struct Q2ConnectionSettingsView: View {
     }
 }
 
-private struct SyncLinkSettingsView: View {
+struct SyncLinkSettingsView: View {
     @Environment(Studio.self) private var studio
     @Environment(DeckSession.self) private var deck
 

@@ -1,6 +1,6 @@
 # Q2 Studio Privacy Policy
 
-_Last updated: 2026-11-24_
+_Last updated: 2026-12-12_
 
 Q2 Studio for iPhone and iPad pairs with EQ Studio and Deck on the Shanling Q2.
 
@@ -20,6 +20,9 @@ server of the app's own.
 - **Response:** when you pick a measurement or a target, the app reads it from [squig.link](https://squig.link),
   without signing in; squig.link sees your IP address, as with any web request. Only which reviewer, target and
   measurement you picked is kept, on your device.
+- **Lyrics:** for a song with no lyrics on the card, the app asks [LRCLIB](https://lrclib.net) for them, without
+  signing in: LRCLIB sees the song's title, artist, album and length, and your IP address, as with any web request.
+  Lyrics found, from the card or LRCLIB, are kept on your device. Turn this off in Settings → Lyrics → Online Lyrics.
 - **About:** the profile pictures of the three people credited (the developer, DiamondBond and tyleree) come from
   `github.com`, which sees your IP address, as with any
   web request.

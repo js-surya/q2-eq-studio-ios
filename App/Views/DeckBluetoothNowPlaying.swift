@@ -12,6 +12,10 @@ struct DeckBluetoothNowPlaying: View {
     @State private var volumeDraft: Double?
     @State private var scrub: Double? // seconds while the position is dragged (#14)
     @State private var showsQueue = false // the Q2's Up Next (#18)
+    @State private var showsLink = false
+    /// the card's, saved on Wi-Fi, else LRCLIB's (#20)
+    @State private var lyrics: SongLyrics?
+    @State private var expandsLyrics = false
     /// an iPad held upright: the cover's width, which the titles and controls take (#15)
     @State private var coverColumn: CGFloat?
     @State private var lastVolumeSentAt: ContinuousClock.Instant = .now - .seconds(1)
@@ -69,6 +73,7 @@ struct DeckBluetoothNowPlaying: View {
             guard library == nil, cachedLibrary == nil, let link = deck.savedLink else { return }
             cachedLibrary = await DeckLibraryCache.load(for: link)
         }
+        .task(id: lyricsKey) { await loadLyrics() }
         .task(id: remote.trackPath) {
             cover = nil
             guard let path = remote.trackPath else { return }
@@ -105,7 +110,7 @@ struct DeckBluetoothNowPlaying: View {
                         : min(440, max(140, space.size.height - 16), max(0, space.size.width - 48))  // as Apple Music's (#15)
                     VStack(spacing: 0) {
                         Spacer(minLength: 0)
-                        coverView(size: coverSize)
+                        media(size: coverSize)
                         Spacer(minLength: 0)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -116,15 +121,15 @@ struct DeckBluetoothNowPlaying: View {
                     .padding(.horizontal, 28)
                     .padding(.top, widePortrait ? 8 : 4)
                 controls(compact: false, column: widePortrait ? coverColumn : nil)
-                Spacer(minLength: widePortrait ? 24 : 52)
-                    .frame(maxHeight: widePortrait ? 40 : 68)
+                Spacer(minLength: widePortrait ? 16 : 8)
+                    .frame(maxHeight: widePortrait ? 24 : 12)
             }
 
         case let .sideBySide(leftWidth, gap):
             let rightWidth = max(0, size.width - leftWidth - gap)
             HStack(spacing: 0) {
                 GeometryReader { space in
-                    coverView(size: min(440, max(0, space.size.width - 44), max(0, space.size.height - 32)))
+                    media(size: min(440, max(0, space.size.width - 44), max(0, space.size.height - 32)))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 .frame(width: leftWidth)
@@ -143,7 +148,7 @@ struct DeckBluetoothNowPlaying: View {
         case let .stacked(topHeight, gap):
             VStack(spacing: 0) {
                 GeometryReader { space in
-                    coverView(size: max(0, min(320, space.size.width - 44, space.size.height - 22)))
+                    media(size: max(0, min(320, space.size.width - 44, space.size.height - 22)))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 .frame(height: topHeight)
@@ -158,6 +163,50 @@ struct DeckBluetoothNowPlaying: View {
                 }
             }
         }
+    }
+
+    private var lyricsKey: String {
+        "\(remote.trackPath ?? "")|\(remote.durationSeconds > 0)|\(matchedTrack?.id ?? "")"
+    }
+
+    private func loadLyrics() async {
+        lyrics = nil
+        guard let title = remote.trackTitle else { return }
+        if let id = matchedTrack?.id, let saved = LyricsStore.card(trackID: id) {
+            lyrics = SongLyrics(lyrics: saved, source: .card)
+            return
+        }
+        guard let online = await OnlineLyrics.lyrics(title: title, artist: remote.trackArtist ?? "",
+                                                     album: albumTitle, seconds: remote.durationSeconds),
+              !Task.isCancelled, !online.lines.isEmpty else { return }
+        lyrics = SongLyrics(lyrics: online, source: .lrclib)
+    }
+
+    /// the cover, or the lyrics in its place
+    @ViewBuilder private func media(size: CGFloat) -> some View {
+        if expandsLyrics, let lyrics {
+            SyncLinkLyricsList(lyrics: lyrics.lyrics, source: lyrics.source,
+                               positionMs: (scrub.map { Int($0) } ?? remote.elapsedSeconds) * 1000) { ms in
+                remote.seek(to: ms / 1000)
+            }
+        } else {
+            coverView(size: size)
+        }
+    }
+
+    private var albumTitle: String? {
+        let activeLibrary = library ?? cachedLibrary
+        return matchedTrack.flatMap { track in
+            activeLibrary?.albums.indices.contains(track.al) == true ? activeLibrary?.albums[track.al].title : nil
+        }
+    }
+
+    private func bottomIcon(_ title: String, _ icon: String, compact: Bool) -> some View {
+        Label(title, systemImage: icon)
+            .labelStyle(.iconOnly)
+            .font(.title3)
+            .frame(maxWidth: .infinity, minHeight: compact ? 36 : 44)
+            .contentShape(Rectangle())
     }
 
     private func coverView(size: CGFloat) -> some View {
@@ -184,10 +233,6 @@ struct DeckBluetoothNowPlaying: View {
     }
 
     private var titles: some View {
-        let activeLibrary = library ?? cachedLibrary
-        let albumTitle = matchedTrack.flatMap { track in
-            activeLibrary?.albums.indices.contains(track.al) == true ? activeLibrary?.albums[track.al].title : nil
-        }
         let canNavigate = onNavigate != nil && (albumRouteID != nil || artistRouteID != nil)
         return HStack(alignment: .top, spacing: 8) {
             VStack(alignment: .leading, spacing: 4) {
@@ -315,14 +360,8 @@ struct DeckBluetoothNowPlaying: View {
                         }
                     }
                     .disabled(!canSeek)
-                HStack {
-                    Text(time(elapsed))
-                    Spacer()
-                    Text("−" + time(max(0, duration - elapsed)))
-                        .accessibilityLabel("\(time(max(0, duration - elapsed))) remaining")
-                }
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
+                DeckTimeRow(elapsed: time(elapsed), remaining: time(max(0, duration - elapsed)),
+                            format: matchedTrack?.format)
                 HStack(spacing: 8) {
                     if let mode = remote.playMode { shuffleButton(mode: mode) }
                     DeckTransportButton(title: "Previous Track", icon: "backward.fill", compact: compact) {
@@ -347,14 +386,39 @@ struct DeckBluetoothNowPlaying: View {
                 volumeSlider(compact: compact)
                     .padding(.horizontal, 12)
             }
-            Button("Up Next", systemImage: "list.bullet") { showsQueue = true }
-                .labelStyle(.iconOnly)
-                .font(.title3)
-                .frame(width: 97, height: 44)
-                .contentShape(Rectangle())
-                .buttonStyle(.plain)
+            // as Wi-Fi's: Lyrics, then the link (Wi-Fi's Remote), then Up Next (#20)
+            HStack(spacing: 8) {
+                Button { withAnimation(.snappy) { expandsLyrics.toggle() } } label: {
+                    bottomIcon(expandsLyrics ? "Show Cover" : "Lyrics",
+                               expandsLyrics ? "quote.bubble.fill" : "quote.bubble", compact: compact)
+                }
+                .foregroundStyle(expandsLyrics ? deckAccent : Color.primary)
+                .accessibilityAddTraits(expandsLyrics ? .isSelected : [])
+                .disabled(lyrics == nil)
+                Button { showsLink = true } label: {
+                    bottomIcon("SyncLink", "antenna.radiowaves.left.and.right", compact: compact)
+                }
+                .foregroundStyle(remote.connected ? deckAccent : Color.primary)
+                .accessibilityValue(remote.connected ? "Connected" : "Disconnected")
+                Button { showsQueue = true } label: {
+                    bottomIcon("Up Next", "list.bullet", compact: compact)
+                }
                 .foregroundStyle(.primary)
                 .disabled(remote.trackTitle == nil)
+            }
+            .buttonStyle(.plain)
+            .frame(maxWidth: 306)
+        }
+        .sheet(isPresented: $showsLink) {
+            NavigationStack {
+                SyncLinkSettingsView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done", systemImage: "checkmark") { showsLink = false }
+                        }
+                    }
+            }
+            .presentationDetents([.medium])
         }
         .sheet(isPresented: $showsQueue) {
             SyncLinkQueueView(remote: remote)

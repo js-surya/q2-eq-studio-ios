@@ -29,6 +29,16 @@ struct DeckAudioFormat: Decodable {
         if let kbps, kbps > 0 { details.append("\(kbps) kbps") }
         return details.joined(separator: " · ")
     }
+
+    /// The badge between the times: no kbps, which it shows when tapped.
+    var short: String {
+        var details = [codec?.uppercased()].compactMap { $0 }
+        if let bits, bits > 0 { details.append("\(bits)-bit") }
+        if let sampleRate, sampleRate > 0 {
+            details.append("\((Double(sampleRate) / 1000).formatted()) kHz")
+        }
+        return details.joined(separator: " · ")
+    }
 }
 
 struct DeckModes: Decodable {
@@ -87,8 +97,8 @@ struct DeckState: Decodable {
     }
 }
 
-struct DeckLyrics: Decodable {
-    struct Line: Decodable {
+struct DeckLyrics: Codable, Equatable {
+    struct Line: Codable, Equatable {
         let ms: Int
         let text: String
     }
@@ -158,6 +168,22 @@ struct DeckLibrary: Decodable {
         let d: Int
         let ms: Int?
         let p: String?
+        // the format, from a Deck that sends it (c, sr, b and k): for SyncLink, away from Wi-Fi
+        let c: String?
+        let sr: Int?
+        let b: Int?
+        let k: Int?
+
+        /// the format as Deck gave it, else the codec the file's name says
+        var format: DeckAudioFormat? {
+            if let c, !c.isEmpty { return DeckAudioFormat(codec: c, sampleRate: sr, bits: b, kbps: k) }
+            guard let p, let dot = p.lastIndex(of: "."), p.index(after: dot) < p.endIndex else { return nil }
+            let ext = p[p.index(after: dot)...].lowercased()
+            let codecs = ["flac": "FLAC", "mp3": "MP3", "m4a": "AAC", "aac": "AAC", "alac": "ALAC", "wav": "WAV",
+                          "aif": "AIFF", "aiff": "AIFF", "ogg": "Vorbis", "opus": "Opus", "ape": "APE",
+                          "wv": "WavPack", "dsf": "DSD", "dff": "DSD"]
+            return codecs[ext].map { DeckAudioFormat(codec: $0, sampleRate: nil, bits: nil, kbps: nil) }
+        }
 
         var cardPath: String? {
             guard let p, !p.isEmpty, !p.hasPrefix("/"),
