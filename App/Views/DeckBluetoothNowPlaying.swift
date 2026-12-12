@@ -11,6 +11,7 @@ struct DeckBluetoothNowPlaying: View {
     @State private var cachedLibrary: DeckLibrary?
     @State private var volumeDraft: Double?
     @State private var scrub: Double? // seconds while the position is dragged (#14)
+    @State private var showsQueue = false // the Q2's Up Next (#18)
     /// an iPad held upright: the cover's width, which the titles and controls take (#15)
     @State private var coverColumn: CGFloat?
     @State private var lastVolumeSentAt: ContinuousClock.Instant = .now - .seconds(1)
@@ -239,6 +240,18 @@ struct DeckBluetoothNowPlaying: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
+            // the Q2's Favourites, as Deck's heart (#18)
+            if remote.trackTitle != nil, let favourite = remote.isFavourite {
+                Button(favourite ? "Remove from Q2 Favourites" : "Add to Q2 Favourites",
+                       systemImage: favourite ? "heart.fill" : "heart") { remote.toggleFavourite() }
+                    .labelStyle(.iconOnly)
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(favourite ? deckAccent : Color.primary)
+                    .frame(width: 40, height: 40)
+                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+            }
+
             if canNavigate {
                 Menu {
                     if let albumID = albumRouteID {
@@ -311,6 +324,7 @@ struct DeckBluetoothNowPlaying: View {
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
                 HStack(spacing: 8) {
+                    if let mode = remote.playMode { shuffleButton(mode: mode) }
                     DeckTransportButton(title: "Previous Track", icon: "backward.fill", compact: compact) {
                         remote.skip(forward: false)
                     }
@@ -322,6 +336,7 @@ struct DeckBluetoothNowPlaying: View {
                     DeckTransportButton(title: "Next Track", icon: "forward.fill", compact: compact) {
                         remote.skip(forward: true)
                     }
+                    if let mode = remote.playMode { repeatButton(mode: mode) }
                 }
                 .frame(maxWidth: column.map { $0 * 0.6 } ?? 360)
                 .frame(maxWidth: .infinity)
@@ -332,12 +347,50 @@ struct DeckBluetoothNowPlaying: View {
                 volumeSlider(compact: compact)
                     .padding(.horizontal, 12)
             }
+            Button("Up Next", systemImage: "list.bullet") { showsQueue = true }
+                .labelStyle(.iconOnly)
+                .font(.title3)
+                .frame(width: 97, height: 44)
+                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .foregroundStyle(.primary)
+                .disabled(remote.trackTitle == nil)
+        }
+        .sheet(isPresented: $showsQueue) {
+            SyncLinkQueueView(remote: remote)
+                .presentationDetents([.medium, .large])
         }
         .frame(maxWidth: column.map { $0 + 16 } ?? 476)  // the cover's width on an iPad held upright (#15)
         .padding(.horizontal, 20)
         .padding(.top, 4)
         .padding(.bottom, compact ? 4 : 8)
         .frame(maxWidth: .infinity)
+    }
+
+    /// The Q2's Play Mode as two buttons (#18): Shuffle is mode 2; Repeat steps off (3, in order), all
+    /// (4) and one (1), and from shuffle it leaves it.
+    private func shuffleButton(mode: Int) -> some View {
+        Button("Shuffle", systemImage: "shuffle") { remote.setPlayMode(mode == 2 ? 4 : 2) }
+            .labelStyle(.iconOnly)
+            .font(.title3.weight(.semibold))
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .foregroundStyle(mode == 2 ? deckAccent : Color.primary)
+            .accessibilityValue(mode == 2 ? "On" : "Off")
+    }
+
+    private func repeatButton(mode: Int) -> some View {
+        let next = mode == 4 ? 1 : mode == 1 ? 3 : 4
+        let label = mode == 4 ? "All" : mode == 1 ? "One" : "Off"
+        return Button("Repeat", systemImage: mode == 1 ? "repeat.1" : "repeat") { remote.setPlayMode(next) }
+            .labelStyle(.iconOnly)
+            .font(.title3.weight(.semibold))
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .foregroundStyle(mode == 4 || mode == 1 ? deckAccent : Color.primary)
+            .accessibilityValue(label)
     }
 
     private func volumeSlider(compact: Bool) -> some View {
@@ -382,5 +435,56 @@ struct DeckBluetoothNowPlaying: View {
 
     private func time(_ seconds: Int) -> String {
         String(format: "%d:%02d", seconds / 60, seconds % 60)
+    }
+}
+
+/// The Q2's queue over SyncLink (#18): what plays now and after it, read 50 at a time from the playing one.
+private struct SyncLinkQueueView: View {
+    let remote: SyncLinkRemote
+    @Environment(\.deckAccent) private var deckAccent
+    @State private var items: [SyncLinkRemote.QueueItem]?
+    @State private var total = 0
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let items {
+                    ForEach(items) { item in
+                        let playing = item.index == remote.queuePosition
+                        HStack(spacing: 12) {
+                            Text("\(item.index + 1)")
+                                .font(.footnote.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .frame(minWidth: 28, alignment: .trailing)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.title).font(.body.weight(playing ? .semibold : .regular)).lineLimit(1)
+                                if !item.artist.isEmpty {
+                                    Text(item.artist).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                            }
+                            Spacer(minLength: 0)
+                            if playing {
+                                Image(systemName: "speaker.wave.2.fill").foregroundStyle(deckAccent)
+                                    .accessibilityLabel("Now Playing")
+                            }
+                        }
+                    }
+                    if items.isEmpty { Text("Nothing in the queue") }
+                } else {
+                    ProgressView()
+                }
+            }
+            .navigationTitle(total > 0 ? "Up Next · \(total)" : "Up Next")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+        .task(id: remote.queuePosition) {
+            let from = max(0, (remote.queuePosition ?? 0) - 1)
+            if let page = await remote.queue(from: from, count: 50) {
+                items = page.items
+                total = page.total
+            } else if items == nil {
+                items = []
+            }
+        }
     }
 }

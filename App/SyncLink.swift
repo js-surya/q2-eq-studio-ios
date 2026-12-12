@@ -36,6 +36,14 @@ final class SyncLinkRemote: NSObject {
     private(set) var volume = 0
     private(set) var maxVolume = 100
     private(set) var hasVolume = false
+    /// The playing song in the Q2's Favourites (its song info's field 19; SetFavor's notice) (#18)
+    private(set) var isFavourite: Bool?
+    /// The Q2's Play Mode (GetPlayMode 0x01, SetPlayMode 0x03), as a Q2 played Next under each: 0 and 3
+    /// in order (3 stops at the end), 1 repeat one, 2 shuffle, 4 repeat all (#18)
+    private(set) var playMode: Int?
+    /// Where the queue is, and its size (the 0x25 notice)
+    private(set) var queuePosition: Int?
+    private(set) var queueCount: Int?
     private(set) var playRequest: String?
     private(set) var playError: String?
 
@@ -192,6 +200,10 @@ final class SyncLinkRemote: NSObject {
         elapsedSeconds = 0
         durationSeconds = 0
         isPlaying = false
+        isFavourite = nil
+        playMode = nil
+        queuePosition = nil
+        queueCount = nil
         volume = 0
         maxVolume = 100
         hasVolume = false
@@ -434,6 +446,46 @@ final class SyncLinkRemote: NSObject {
         return scheduleStatusRefresh(includeTrack: false)
     }
 
+    /// The playing song into or out of the Q2's Favourites: SetFavor (0x12, kind 5) toggles it, and the
+    /// Q2's notice (0x13) says which it is now (#18).
+    func toggleFavourite() {
+        guard connected, trackPath != nil else { return }
+        isFavourite = !(isFavourite ?? false)
+        send(0x12, kind: 5, payload: SyncLinkMessage.number(1, 1))
+    }
+
+    /// The Q2's Play Mode (0 to 4, as playMode says) (#18).
+    func setPlayMode(_ mode: Int) {
+        guard connected, (0...4).contains(mode) else { return }
+        playMode = mode
+        send(0x03, payload: SyncLinkMessage.number(1, UInt64(mode)))
+    }
+
+    struct QueueItem: Identifiable, Equatable {
+        let index: Int
+        let path: String
+        let title: String
+        let artist: String
+        var id: Int { index }
+    }
+
+    /// count songs of the Q2's queue from from (GetPlayQueue, 0x21: field 1 the first, 2 how many; its
+    /// answer has 1 the queue's size and 2 each song: 2 its file, 3 its path, 4 title, 5 artist) (#18).
+    func queue(from: Int, count: Int) async -> (total: Int, items: [QueueItem])? {
+        let first = max(0, from)
+        guard let reply = await ask(0x21, kind: 3, payload: SyncLinkMessage.number(1, UInt64(first))
+                                        + SyncLinkMessage.number(2, UInt64(max(1, count))), seconds: 6) else { return nil }
+        let songs = SyncLinkMessage.repeatedBytes(2, in: reply)
+        let items = songs.enumerated().compactMap { offset, song -> QueueItem? in
+            guard let path = SyncLinkMessage.text(3, in: song) else { return nil }
+            let file = SyncLinkMessage.text(2, in: song) ?? URL(filePath: path).lastPathComponent
+            return QueueItem(index: first + offset, path: path,
+                             title: SyncLinkMessage.text(4, in: song).flatMap { $0.isEmpty ? nil : $0 } ?? file,
+                             artist: SyncLinkMessage.text(5, in: song) ?? "")
+        }
+        return (Int(SyncLinkMessage.integer(1, in: reply) ?? UInt64(items.count)), items)
+    }
+
     func setVolume(_ value: Int) {
         guard connected, hasVolume, maxVolume > 0 else { return }
         let clamped = min(maxVolume, max(0, value))
@@ -568,6 +620,7 @@ final class SyncLinkRemote: NSObject {
                 status = "Connected via Bluetooth"
                 send(0x06)
                 send(0x0b)
+                send(0x01)  // the Play Mode
                 statusStamp = send(0x23)
             } else if (command == 0x81 && kind == 6) || (command == 0x22 && kind == 2) || (command == 0x04 && kind == 2) {
                 finishSearch(stamp: stamp, command: command, payload: payload)
@@ -578,6 +631,7 @@ final class SyncLinkRemote: NSObject {
                         durationSeconds = 0
                     }
                     trackPath = path
+                    isFavourite = SyncLinkMessage.integer(19, in: song) == 1
                     trackTitle = SyncLinkMessage.text(4, in: song)
                     trackArtist = SyncLinkMessage.text(5, in: song)
                     if trackSearch == nil, playRequest == path {
@@ -593,8 +647,16 @@ final class SyncLinkRemote: NSObject {
                     let duration = Int(clamping: length)
                     if durationSeconds != duration { durationSeconds = duration }
                 }
+            } else if command == 0x13, kind == 5 {  // SetFavor's notice: the playing song's heart now
+                isFavourite = SyncLinkMessage.integer(1, in: payload) == 1
+            } else if command == 0x02, kind == 3 {  // the Play Mode (asked, or set from here)
+                playMode = Int(SyncLinkMessage.integer(1, in: payload) ?? 0)
             } else if kind == 3 && (command == 0x25 || (command == 0x24 && stamp == statusStamp)) {
                 if command == 0x24 { statusStamp = nil }
+                if command == 0x25 {
+                    queuePosition = Int(SyncLinkMessage.integer(2, in: payload) ?? 0)  // 0 is left out
+                    if let count = SyncLinkMessage.integer(3, in: payload) { queueCount = Int(count) }
+                }
                 // a new queue (its size, field 3) after an artist's songs were asked for: they play
                 if command == 0x25, artistPlay != nil, SyncLinkMessage.integer(3, in: payload) != nil {
                     artistPlay = nil
