@@ -196,10 +196,9 @@ struct DeckBluetoothNowPlaying: View {
                         onNavigate?(.album(albumID))
                     }
                 } label: {
-                    Text(remote.trackTitle ?? "Nothing Playing")
-                        .font(.system(.title2, weight: .semibold))
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
+                    Marquee(text: remote.trackTitle ?? "Nothing Playing", font: .system(.title2, weight: .semibold))
+                        .id(remote.trackTitle)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(albumRouteID == nil || onNavigate == nil)

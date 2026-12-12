@@ -610,10 +610,10 @@ struct DeckNowPlaying: View {
                 Button {
                     if let albumID = routes.albumID { navigateToLibrary(.album(albumID)) }
                 } label: {
-                    Text(track.title)
-                        .font(.system(compact ? .headline : .title2, weight: .semibold))
-                        .lineLimit(compact ? 1 : 2)
-                        .multilineTextAlignment(.leading)
+                    // one line that scrolls when it's too long, as Apple Music's: two lines pushed the controls down
+                    Marquee(text: track.title, font: .system(compact ? .headline : .title2, weight: .semibold))
+                        .id(track.title)  // each song's starts from its beginning
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(routes.albumID == nil)
