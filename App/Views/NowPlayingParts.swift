@@ -74,7 +74,8 @@ struct SyncLinkLyricsList: View {
                         let active = current == index
                         Button { if lyrics.synced { seek(line.ms) } } label: {
                             Text(line.text)
-                                .font(.system(.title2, weight: active ? .bold : .semibold))
+                                // as Wi-Fi's and Apple Music's: one weight, the line playing bright (#19)
+                                .font(.system(.title2, weight: .bold))
                                 .foregroundStyle(Color.primary.opacity(!lyrics.synced || active ? 1 : 0.5))
                                 .multilineTextAlignment(.leading)
                                 .frame(maxWidth: .infinity, alignment: .leading)

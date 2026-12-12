@@ -16,6 +16,7 @@ struct DeckBluetoothNowPlaying: View {
     /// the card's, saved on Wi-Fi, else LRCLIB's (#20)
     @State private var lyrics: SongLyrics?
     @State private var expandsLyrics = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// an iPad held upright: the cover's width, which the titles and controls take (#15)
     @State private var coverColumn: CGFloat?
     @State private var lastVolumeSentAt: ContinuousClock.Instant = .now - .seconds(1)
@@ -217,6 +218,7 @@ struct DeckBluetoothNowPlaying: View {
                                positionMs: (scrub.map { Int($0) } ?? remote.elapsedSeconds) * 1000) { ms in
                 remote.seek(to: ms / 1000)
             }
+            .transition(DeckNowPlaying.lyricsArrival(reduceMotion: reduceMotion))
         } else {
             coverView(size: size)
         }
@@ -421,6 +423,8 @@ struct DeckBluetoothNowPlaying: View {
                                expandsLyrics ? "quote.bubble.fill" : "quote.bubble", compact: compact)
                 }
                 .foregroundStyle(expandsLyrics ? deckAccent : Color.primary)
+                .contentTransition(.identity)  // as Wi-Fi's: no symbol morph during the cover's move (#19)
+                .transaction { $0.animation = nil }
                 .accessibilityAddTraits(expandsLyrics ? .isSelected : [])
                 .disabled(lyrics == nil)
                 Button { showsLink = true } label: {

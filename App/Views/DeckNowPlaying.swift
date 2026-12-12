@@ -40,6 +40,11 @@ struct DeckNowPlaying: View {
     @State private var layout = Layout.phone
     @State private var wideMode = WideMode.split
     @State private var followsLyrics = true
+    /// as Apple Music's: with the lyrics open and the song playing, the controls step aside after a
+    /// few seconds untouched, and a touch brings them back
+    @State private var controlsResting = false
+    @State private var lastTouch = Date()
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @State private var showsQueue = false
     @State private var showsRemote = false
     @State private var scrub: Double?
@@ -208,6 +213,16 @@ struct DeckNowPlaying: View {
                 libraryNavigation.recentSongIDs = DeckLibraryCache.recentlyAdded(for: savedLink)
             }
             .onChange(of: deck.mediaID) { scrub = nil; seeking = false; followsLyrics = true }
+            .task(id: RestKey(lyrics: playerShowsLyrics, playing: deck.playback?.status == "playing",
+                              scrubbing: scrub != nil, touch: lastTouch)) {
+                guard playerShowsLyrics, deck.playback?.status == "playing", scrub == nil, !voiceOver else {
+                    if controlsResting { withAnimation(.easeOut(duration: 0.25)) { controlsResting = false } }
+                    return
+                }
+                try? await Task.sleep(for: .seconds(4))
+                guard !Task.isCancelled else { return }
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.5)) { controlsResting = true }
+            }
             .onChange(of: deck.online) {
                 if !deck.online {
                     scrub = nil
@@ -414,6 +429,7 @@ struct DeckNowPlaying: View {
                         .padding(.horizontal, 24)
                         .padding(.vertical, 10)
                         lyricScroller(position: position, maxWidth: widePortrait ? 720 : 500, phoneLayout: phoneLayout)
+                            .transition(Self.lyricsArrival(reduceMotion: reduceMotion))
                     } else if phoneLayout {
                         phoneArtwork(position: position)
                         titles(track)
@@ -443,8 +459,11 @@ struct DeckNowPlaying: View {
                             .padding(.horizontal, 28)
                             .padding(.top, 8)
                     }
-                    controls(position: position, companion: companion,
-                             column: widePortrait && !fullLyrics && !phoneLayout ? coverColumn : nil)
+                    if !(fullLyrics && controlsResting) {
+                        controls(position: position, companion: companion,
+                                 column: widePortrait && !fullLyrics && !phoneLayout ? coverColumn : nil)
+                            .transition(.opacity)
+                    }
                 }
             } else {
                 ContentUnavailableView("Nothing Playing", systemImage: "play.circle",
@@ -546,7 +565,9 @@ struct DeckNowPlaying: View {
                 }
                 .simultaneousGesture(DragGesture(minimumDistance: 12).onChanged { _ in
                     if synced { followsLyrics = false }
+                    wakeControls()
                 })
+                .simultaneousGesture(TapGesture().onEnded { wakeControls() })
                 .onChange(of: current) { _, line in
                     if followsLyrics { scrollToLyric(line, using: reader) }
                 }
@@ -603,7 +624,17 @@ struct DeckNowPlaying: View {
         return (albumID, artistID)
     }
 
+    /// The player redraws four times a second for the slider; the titles, their menu and the library
+    /// lookup behind it are only built again when what they show changes. Rebuilt each tick, an open
+    /// menu was laid out again four times a second, and stuttered.
     private func titles(_ track: DeckTrack, compact: Bool = false) -> some View {
+        let key = [track.id ?? "", track.title, track.artist, track.album, track.albumId ?? "", track.artistId ?? "",
+                   "\(compact)", "\(String(describing: deck.heart))", "\(deck.online)",
+                   "\(libraryNavigation.catalog?.tracks.count ?? -1)"]
+        return BuiltOnChange(key: key) { titlesContent(track, compact: compact) }.equatable()
+    }
+
+    private func titlesContent(_ track: DeckTrack, compact: Bool) -> some View {
         let routes = trackRouteIDs(for: track)
         return HStack(alignment: compact ? .center : .top, spacing: 8) {
             VStack(alignment: .leading, spacing: 4) {
@@ -735,14 +766,16 @@ struct DeckNowPlaying: View {
     private func lyricText(_ text: String, distance: Int?, spacious: Bool, phoneLayout: Bool) -> some View {
         let active = distance == 0
         let depth = followsLyrics && !reduceTransparency ? min(distance ?? 0, phoneLayout ? 4 : 3) : 0
-        let opacity = phoneLayout ? [1.0, 0.78, 0.64, 0.52, 0.43] : [1.0, 0.86, 0.72, 0.62]
+        // as Apple Music's: every line one size and weight, the one playing marked only by being bright
+        // and in focus. A line that grew and turned bold made SwiftUI redraw its text on the CPU each
+        // frame, which stuttered (#19); brightness and blur are the GPU's.
+        let opacity = phoneLayout ? [1.0, 0.55, 0.45, 0.38, 0.32] : [1.0, 0.6, 0.5, 0.42]
         let blur: [CGFloat] = [0, 0.6, 1.4, 2.3, 3]
         let size = lyricSize * (spacious ? 1.15 : 1)
         return Text(text)
-            .font(phoneLayout ? .system(.title, weight: active ? .semibold : .medium)
-                              : .system(size: active ? size * 1.24 : size, weight: active ? .bold : .medium))
+            .font(phoneLayout ? .system(.title, weight: .bold) : .system(size: size, weight: .bold))
             .foregroundStyle(Color.primary.opacity(opacity[depth]))
-            .blur(radius: phoneLayout ? blur[depth] : 0)
+            .blur(radius: blur[depth])
             .lineSpacing(phoneLayout ? 0 : 4)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: depth)
             .multilineTextAlignment(.leading)
@@ -757,6 +790,23 @@ struct DeckNowPlaying: View {
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// as Apple Music's: the cover moves first, the lyrics fade in once it's nearly there, so the two
+    /// never draw at once (#19)
+    static func lyricsArrival(reduceMotion: Bool) -> AnyTransition {
+        reduceMotion ? .opacity : .asymmetric(
+            insertion: .opacity.animation(.easeOut(duration: 0.3).delay(0.15)),
+            removal: .opacity.animation(.easeOut(duration: 0.12)))
+    }
+
+    private func wakeControls() {
+        lastTouch = Date()
+        if controlsResting { withAnimation(.easeOut(duration: 0.25)) { controlsResting = false } }
+    }
+
+    private struct RestKey: Equatable {
+        let lyrics: Bool, playing: Bool, scrubbing: Bool, touch: Date
     }
 
     private func toggleLyrics() {
@@ -941,6 +991,10 @@ struct DeckNowPlaying: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(expandsLyrics ? deckAccent : Color.primary)
+        // swapped at once, not morphed with the cover: a symbol and colour animating here made SwiftUI
+        // draw the player's text on the CPU every frame, and the cover's move stuttered (#19)
+        .contentTransition(.identity)
+        .transaction { $0.animation = nil }
         .accessibilityAddTraits(expandsLyrics ? .isSelected : [])
     }
 
@@ -1540,4 +1594,14 @@ private struct DeckQueueView: View {
             } catch { self.error = error.localizedDescription }
         }
     }
+}
+
+/// Its content is built again only when key changes, whatever redraws the view around it.
+struct BuiltOnChange<Content: View>: View, @MainActor Equatable {
+    let key: [String]
+    @ViewBuilder let content: () -> Content
+
+    var body: some View { content() }
+
+    static func == (a: Self, b: Self) -> Bool { a.key == b.key }
 }
