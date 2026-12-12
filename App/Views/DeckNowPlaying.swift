@@ -40,6 +40,9 @@ struct DeckNowPlaying: View {
     @State private var layout = Layout.phone
     @State private var wideMode = WideMode.split
     @State private var followsLyrics = true
+    /// when the lyrics were last scrolled by hand: they follow the song again at the next line after
+    /// that, as Apple Music's do, rather than waiting for a Follow button
+    @State private var lastLyricsScroll = Date.distantPast
     /// as Apple Music's: with the lyrics open and the song playing, the controls step aside after a
     /// few seconds untouched, and a touch brings them back
     @State private var controlsResting = false
@@ -553,22 +556,16 @@ struct DeckNowPlaying: View {
                         }
                     }
                 }
-                .overlay(alignment: .bottomTrailing) {
-                    if !followsLyrics, synced {
-                        Button("Follow Lyrics", systemImage: "location") {
-                            followsLyrics = true
-                            scrollToLyric(current, using: reader)
-                        }
-                        .buttonStyle(.glass)
-                        .padding(12)
-                    }
-                }
+                // scrolling reads ahead: every line in focus, the controls left as they are
                 .simultaneousGesture(DragGesture(minimumDistance: 12).onChanged { _ in
                     if synced { followsLyrics = false }
-                    wakeControls()
+                    lastLyricsScroll = Date()
                 })
                 .simultaneousGesture(TapGesture().onEnded { wakeControls() })
                 .onChange(of: current) { _, line in
+                    if !followsLyrics, Date().timeIntervalSince(lastLyricsScroll) > 3 {
+                        withAnimation(.easeOut(duration: 0.3)) { followsLyrics = true }
+                    }
                     if followsLyrics { scrollToLyric(line, using: reader) }
                 }
                 .task(id: deck.mediaID) {
@@ -765,12 +762,12 @@ struct DeckNowPlaying: View {
 
     private func lyricText(_ text: String, distance: Int?, spacious: Bool, phoneLayout: Bool) -> some View {
         let active = distance == 0
-        let depth = followsLyrics && !reduceTransparency ? min(distance ?? 0, phoneLayout ? 4 : 3) : 0
+        let depth = reduceTransparency ? 0 : min(distance ?? 0, phoneLayout ? 4 : 3)
         // as Apple Music's: every line one size and weight, the one playing marked only by being bright
         // and in focus. A line that grew and turned bold made SwiftUI redraw its text on the CPU each
         // frame, which stuttered (#19); brightness and blur are the GPU's.
         let opacity = phoneLayout ? [1.0, 0.55, 0.45, 0.38, 0.32] : [1.0, 0.6, 0.5, 0.42]
-        let blur: [CGFloat] = [0, 0.6, 1.4, 2.3, 3]
+        let blur: [CGFloat] = followsLyrics ? [0, 2.5, 4, 5, 6] : [0, 0, 0, 0, 0]
         let size = lyricSize * (spacious ? 1.15 : 1)
         return Text(text)
             .font(phoneLayout ? .system(.title, weight: .bold) : .system(size: size, weight: .bold))
