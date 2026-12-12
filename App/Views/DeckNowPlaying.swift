@@ -485,10 +485,10 @@ struct DeckNowPlaying: View {
         GeometryReader { space in
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    // as wide as the screen allows, 24 points a side as Apple Music's, and as tall as
-                    // the space leaves beside the lyric line under it (#15)
+                    // 36 points a side, a little inside the controls' width, and as tall as the space
+                    // leaves beside the lyric line under it (#15): room for the controls below to breathe
                     let reserve: CGFloat = previewLine(position: position) == nil ? 40 : 96
-                    playerCover(size: min(440, max(140, space.size.height - reserve), max(0, space.size.width - 48)))
+                    playerCover(size: min(440, max(140, space.size.height - reserve), max(0, space.size.width - 72)))
                         .frame(maxWidth: .infinity)
                         .padding(.top, min(22, space.size.height * 0.04))
                     Spacer(minLength: 14)
@@ -856,12 +856,15 @@ struct DeckNowPlaying: View {
                 DeckTimeRow(elapsed: time(position), remaining: time(max(0, duration - position)),
                             format: deck.track?.format)
                 transportButtons(playing: playing, compact: companion, wide: column != nil)
+                    // spaced as Apple Music's: the transport has room above and below it
+                    .padding(.vertical, companion ? 0 : 10)
             }
             .padding(.horizontal, 8)
 
             if let volume = deck.volume, volume.max > 0 {
                 volumeSlider(volume, compact: companion)
                     .padding(.horizontal, 12)
+                    .padding(.vertical, companion ? 0 : 8)
             }
 
             HStack(spacing: 8) {
