@@ -46,10 +46,6 @@ struct DeckNowPlaying: View {
     /// as Apple Music's: with the lyrics open and the song playing, the controls step aside after a
     /// few seconds untouched, and a touch brings them back
     @State private var controlsResting = false
-    /// the controls fade first, in place, then leave the layout at once. Faded while leaving, the
-    /// blurred lyric lines moved with the lyrics area as it grew, and SwiftUI redrew them on the CPU
-    /// every frame: the stutter of #19. Now only their opacity animates.
-    @State private var controlsFaded = false
     @State private var lastTouch = Date()
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @State private var showsQueue = false
@@ -223,15 +219,12 @@ struct DeckNowPlaying: View {
             .task(id: RestKey(lyrics: playerShowsLyrics, playing: deck.playback?.status == "playing",
                               scrubbing: scrub != nil, touch: lastTouch)) {
                 guard playerShowsLyrics, deck.playback?.status == "playing", scrub == nil, !voiceOver else {
-                    if controlsResting || controlsFaded { wakeControls() }
+                    if controlsResting { wakeControls() }
                     return
                 }
                 try? await Task.sleep(for: .seconds(4))
                 guard !Task.isCancelled else { return }
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.4)) { controlsFaded = true }
-                try? await Task.sleep(for: .seconds(0.45))
-                guard !Task.isCancelled else { return }
-                withTransaction(Transaction(animation: nil)) { controlsResting = true }
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.5)) { controlsResting = true }
             }
             .onChange(of: deck.online) {
                 if !deck.online {
@@ -472,9 +465,7 @@ struct DeckNowPlaying: View {
                     if !(fullLyrics && controlsResting) {
                         controls(position: position, companion: companion,
                                  column: widePortrait && !fullLyrics && !phoneLayout ? coverColumn : nil)
-                            .opacity(fullLyrics && controlsFaded ? 0 : 1)
-                            .allowsHitTesting(!(fullLyrics && controlsFaded))
-                            .transition(.identity)
+                            .transition(.opacity)
                     }
                 }
             } else {
@@ -773,15 +764,18 @@ struct DeckNowPlaying: View {
         let depth = reduceTransparency ? 0 : min(distance ?? 0, phoneLayout ? 4 : 3)
         // as Apple Music's: every line one size and weight, the one playing marked only by being bright
         // and in focus. A line that grew and turned bold made SwiftUI redraw its text on the CPU each
-        // frame, which stuttered (#19); brightness and blur are the GPU's.
+        // frame, which stuttered (#19). So did a blur that animated: each line change sent every
+        // blurred line through the CPU for its 0.22 s. The blur changes at once; only the brightness,
+        // the line's own opacity, the GPU's, animates.
         let opacity = phoneLayout ? [1.0, 0.55, 0.45, 0.38, 0.32] : [1.0, 0.6, 0.5, 0.42]
         let blur: [CGFloat] = followsLyrics ? [0, 2.5, 4, 5, 6] : [0, 0, 0, 0, 0]
         let size = lyricSize * (spacious ? 1.15 : 1)
         return Text(text)
             .font(phoneLayout ? .system(.title, weight: .bold) : .system(size: size, weight: .bold))
-            .foregroundStyle(Color.primary.opacity(opacity[depth]))
-            .blur(radius: Self.experiment.contains("noblur") ? 0 : blur[depth])
             .lineSpacing(phoneLayout ? 0 : 4)
+            .blur(radius: Self.experiment.contains("noblur") ? 0 : blur[depth])
+            .transaction { $0.animation = nil }
+            .opacity(opacity[depth])
             .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: depth)
             .multilineTextAlignment(.leading)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -798,13 +792,7 @@ struct DeckNowPlaying: View {
 
     private func wakeControls() {
         lastTouch = Date()
-        guard controlsResting || controlsFaded else { return }
-        // back in the layout at once, still clear, then faded in
-        withTransaction(Transaction(animation: nil)) { controlsResting = false }
-        Task { @MainActor in
-            await Task.yield()
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) { controlsFaded = false }
-        }
+        if controlsResting { withAnimation(.easeOut(duration: 0.25)) { controlsResting = false } }
     }
 
     private struct RestKey: Equatable {
