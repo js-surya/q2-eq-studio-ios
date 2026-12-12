@@ -17,6 +17,11 @@ struct DeckBluetoothNowPlaying: View {
     @State private var lyrics: SongLyrics?
     @State private var expandsLyrics = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    /// as Wi-Fi's and Apple Music's: with the lyrics open and the song playing, the controls step aside
+    /// after 4 s untouched; a tap on the lyrics brings them back
+    @State private var controlsResting = false
+    @State private var lastTouch = Date()
     /// an iPad held upright: the cover's width, which the titles and controls take (#15)
     @State private var coverColumn: CGFloat?
     @State private var lastVolumeSentAt: ContinuousClock.Instant = .now - .seconds(1)
@@ -75,6 +80,15 @@ struct DeckBluetoothNowPlaying: View {
             cachedLibrary = await DeckLibraryCache.load(for: link)
         }
         .task(id: lyricsKey) { await loadLyrics() }
+        .task(id: "\(expandsLyrics && lyrics != nil)|\(remote.isPlaying)|\(scrub != nil)|\(lastTouch.timeIntervalSince1970)") {
+            guard expandsLyrics, lyrics != nil, remote.isPlaying, scrub == nil, !voiceOver else {
+                if controlsResting { withAnimation(.easeOut(duration: 0.25)) { controlsResting = false } }
+                return
+            }
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled else { return }
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.5)) { controlsResting = true }
+        }
         .task(id: remote.trackPath) {
             cover = nil
             guard let path = remote.trackPath else { return }
@@ -105,32 +119,50 @@ struct DeckBluetoothNowPlaying: View {
         switch layout {
         case let .single(widePortrait):
             VStack(spacing: 0) {
-                GeometryReader { space in
-                    let coverSize = widePortrait
-                        ? min((space.size.width * 0.76).rounded(), max(0, space.size.width - 44), max(0, space.size.height - 16))
-                        : min(440, max(140, space.size.height - 16), max(0, space.size.width - 48))  // as Apple Music's (#15)
-                    VStack(spacing: 0) {
-                        Spacer(minLength: 0)
-                        media(size: coverSize)
-                        Spacer(minLength: 0)
+                if expandsLyrics, let lyrics {
+                    // as Wi-Fi's: the cover and song small at the top, the lyrics under them (#20)
+                    lyricsHeader
+                        .frame(maxWidth: widePortrait ? 720 : 500, alignment: .leading)
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 10)
+                    SyncLinkLyricsList(lyrics: lyrics.lyrics, source: lyrics.source,
+                                       positionMs: (scrub.map { Int($0) } ?? remote.elapsedSeconds) * 1000,
+                                       seek: { remote.seek(to: $0 / 1000) }, onTouch: wakeControls)
+                        .frame(maxWidth: widePortrait ? 720 : 500)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .transition(DeckNowPlaying.lyricsArrival(reduceMotion: reduceMotion))
+                } else {
+                    GeometryReader { space in
+                        // 36 points a side on an iPhone, as Wi-Fi's: room for the controls to breathe
+                        let coverSize = widePortrait
+                            ? min((space.size.width * 0.76).rounded(), max(0, space.size.width - 44), max(0, space.size.height - 16))
+                            : min(440, max(140, space.size.height - 16), max(0, space.size.width - 72))
+                        VStack(spacing: 0) {
+                            Spacer(minLength: 0)
+                            coverView(size: coverSize)
+                            Spacer(minLength: 0)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .onChange(of: widePortrait ? coverSize : nil, initial: true) { _, size in coverColumn = size }
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .onChange(of: widePortrait ? coverSize : nil, initial: true) { _, size in coverColumn = size }
-                }
-                // the lyric line under the cover, as Wi-Fi's player has it (#20)
-                if !expandsLyrics, let line = previewLine {
-                    previewLyrics(line)
+                    // the lyric line under the cover, as Wi-Fi's player has it (#20)
+                    if let line = previewLine {
+                        previewLyrics(line)
+                            .frame(maxWidth: widePortrait ? coverColumn ?? 460 : 460)
+                            .padding(.horizontal, 28)
+                            .padding(.top, 8)
+                    }
+                    titles
                         .frame(maxWidth: widePortrait ? coverColumn ?? 460 : 460)
                         .padding(.horizontal, 28)
-                        .padding(.top, 8)
+                        .padding(.top, widePortrait ? 8 : 4)
                 }
-                titles
-                    .frame(maxWidth: widePortrait ? coverColumn ?? 460 : 460)
-                    .padding(.horizontal, 28)
-                    .padding(.top, widePortrait ? 8 : 4)
-                controls(compact: false, column: widePortrait ? coverColumn : nil)
-                Spacer(minLength: widePortrait ? 16 : 8)
-                    .frame(maxHeight: widePortrait ? 24 : 12)
+                if !(expandsLyrics && lyrics != nil && controlsResting) {
+                    controls(compact: false, column: widePortrait && !expandsLyrics ? coverColumn : nil)
+                        .transition(.opacity)
+                    Spacer(minLength: widePortrait ? 16 : 8)
+                        .frame(maxHeight: widePortrait ? 24 : 12)
+                }
             }
 
         case let .sideBySide(leftWidth, gap):
@@ -188,6 +220,42 @@ struct DeckBluetoothNowPlaying: View {
                                                      album: albumTitle, seconds: remote.durationSeconds),
               !Task.isCancelled, !online.lines.isEmpty else { return }
         lyrics = SongLyrics(lyrics: online, source: .lrclib)
+    }
+
+    /// the lyrics open: the cover small, which closes them, beside the song
+    private var lyricsHeader: some View {
+        HStack(spacing: 12) {
+            Button { withAnimation(.snappy) { expandsLyrics = false } } label: {
+                DeckCover(image: cover, radius: 9)
+                    .frame(width: 62, height: 62)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Show Player")
+            VStack(alignment: .leading, spacing: 2) {
+                Marquee(text: remote.trackTitle ?? "", font: .headline)
+                    .id(remote.trackTitle)
+                if let artist = remote.trackArtist, !artist.isEmpty {
+                    Marquee(text: artist, font: .subheadline).foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if let favourite = remote.isFavourite {
+                Button(favourite ? "Remove from Q2 Favourites" : "Add to Q2 Favourites",
+                       systemImage: favourite ? "heart.fill" : "heart") { remote.toggleFavourite() }
+                    .labelStyle(.iconOnly)
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(favourite ? deckAccent : Color.primary)
+                    .frame(width: 40, height: 40)
+                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func wakeControls() {
+        lastTouch = Date()
+        if controlsResting { withAnimation(.easeOut(duration: 0.25)) { controlsResting = false } }
     }
 
     /// the line playing now, or an untimed song's first
@@ -410,11 +478,13 @@ struct DeckBluetoothNowPlaying: View {
                 .frame(maxWidth: column.map { $0 * 0.6 } ?? 360)
                 .frame(maxWidth: .infinity)
                 .disabled(remote.trackTitle == nil)
+                .padding(.vertical, compact ? 0 : 10)  // as Wi-Fi's: room above and below the transport
             }
             .padding(.horizontal, 8)
             if remote.hasVolume, remote.maxVolume > 0 {
                 volumeSlider(compact: compact)
                     .padding(.horizontal, 12)
+                    .padding(.vertical, compact ? 0 : 8)
             }
             // as Wi-Fi's: Lyrics, then the link (Wi-Fi's Remote), then Up Next (#20)
             HStack(spacing: 8) {

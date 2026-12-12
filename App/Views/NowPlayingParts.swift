@@ -57,8 +57,14 @@ struct SyncLinkLyricsList: View {
     let source: SongLyrics.Source
     let positionMs: Int
     let seek: (Int) -> Void
-    @Environment(\.deckAccent) private var deckAccent
+    /// a tap on the lyrics, which brings back controls that stepped aside
+    var onTouch: () -> Void = {}
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    /// as Wi-Fi's and Apple Music's: scrolled by hand, every line comes into focus; the lyrics follow
+    /// the song again at the next line once left alone for 3 s
+    @State private var follows = true
+    @State private var lastScroll = Date.distantPast
 
     private var current: Int? {
         guard lyrics.synced else { return nil }
@@ -73,13 +79,7 @@ struct SyncLinkLyricsList: View {
                         let line = lyrics.lines[index]
                         let active = current == index
                         Button { if lyrics.synced { seek(line.ms) } } label: {
-                            Text(line.text)
-                                // as Wi-Fi's and Apple Music's: one weight, the line playing bright (#19)
-                                .font(.system(.title2, weight: .bold))
-                                .foregroundStyle(Color.primary.opacity(!lyrics.synced || active ? 1 : 0.5))
-                                .multilineTextAlignment(.leading)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .contentShape(Rectangle())
+                            lineText(line.text, distance: lyrics.synced ? current.map { abs($0 - index) } : 0)
                         }
                         .buttonStyle(.plain)
                         .disabled(!lyrics.synced)
@@ -92,13 +92,47 @@ struct SyncLinkLyricsList: View {
                 .padding(.vertical, 20)
             }
             .scrollBounceBehavior(.basedOnSize)
+            .mask {
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 17)
+                    Rectangle()
+                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 28)
+                }
+            }
+            .simultaneousGesture(DragGesture(minimumDistance: 12).onChanged { _ in
+                if lyrics.synced { follows = false }
+                lastScroll = Date()
+            })
+            .simultaneousGesture(TapGesture().onEnded { onTouch() })
             .onChange(of: current) { _, line in
-                guard let line else { return }
+                if !follows, Date().timeIntervalSince(lastScroll) > 3 {
+                    withAnimation(.easeOut(duration: 0.3)) { follows = true }
+                }
+                guard follows, let line else { return }
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) {
                     reader.scrollTo(line, anchor: UnitPoint(x: 0.5, y: 0.35))
                 }
             }
             .onAppear { if let current { reader.scrollTo(current, anchor: UnitPoint(x: 0.5, y: 0.35)) } }
         }
+    }
+
+    /// Wi-Fi's lyric line: one size and weight, dimmer and blurrier the further from the one playing.
+    /// The blur changes at once and only the opacity animates: an animating blur is redrawn on the CPU
+    /// each frame, the stutter of #19.
+    private func lineText(_ text: String, distance: Int?) -> some View {
+        let depth = reduceTransparency ? 0 : min(distance ?? 0, 4)
+        let opacity = [1.0, 0.55, 0.45, 0.38, 0.32]
+        let blur: [CGFloat] = follows ? [0, 2.5, 4, 5, 6] : [0, 0, 0, 0, 0]
+        return Text(text)
+            .font(.system(.title, weight: .bold))
+            .multilineTextAlignment(.leading)
+            .blur(radius: blur[depth])
+            .transaction { $0.animation = nil }
+            .opacity(opacity[depth])
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: depth)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .contentShape(Rectangle())
     }
 }
