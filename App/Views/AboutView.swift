@@ -234,8 +234,13 @@ private struct SyncLinkSettingsView: View {
         Form {
             Section {
                 SyncLinkConnectionRows(syncLink: deck.syncLink)
+                // what Bluetooth browses: the library as Deck last gave it on Wi-Fi; songs added since show
+                // after the next visit there
+                if let link = deck.savedLink, let saved = DeckLibraryCache.savedAt(for: link) {
+                    LabeledContent("Saved Library", value: saved.formatted(.relative(presentation: .named)))
+                }
             } footer: {
-                Text("On your Q2, set Settings → System → Wireless → SyncLink to Bluetooth. Open Library over Wi-Fi first to cache your tracks.")
+                Text("On your Q2, set Settings → System → Wireless → SyncLink to Bluetooth. Over Bluetooth, Library shows the songs and playlists saved the last time it was open on Wi-Fi: songs added since appear after the next time.")
             }
             .listRowBackground(Color.rowBackgroundBase)
         }
