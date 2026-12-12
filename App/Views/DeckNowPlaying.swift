@@ -46,6 +46,10 @@ struct DeckNowPlaying: View {
     /// as Apple Music's: with the lyrics open and the song playing, the controls step aside after a
     /// few seconds untouched, and a touch brings them back
     @State private var controlsResting = false
+    /// the controls fade first, in place, then leave the layout at once. Faded while leaving, the
+    /// blurred lyric lines moved with the lyrics area as it grew, and SwiftUI redrew them on the CPU
+    /// every frame: the stutter of #19. Now only their opacity animates.
+    @State private var controlsFaded = false
     @State private var lastTouch = Date()
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @State private var showsQueue = false
@@ -219,12 +223,15 @@ struct DeckNowPlaying: View {
             .task(id: RestKey(lyrics: playerShowsLyrics, playing: deck.playback?.status == "playing",
                               scrubbing: scrub != nil, touch: lastTouch)) {
                 guard playerShowsLyrics, deck.playback?.status == "playing", scrub == nil, !voiceOver else {
-                    if controlsResting { withAnimation(.easeOut(duration: 0.25)) { controlsResting = false } }
+                    if controlsResting || controlsFaded { wakeControls() }
                     return
                 }
                 try? await Task.sleep(for: .seconds(4))
                 guard !Task.isCancelled else { return }
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.5)) { controlsResting = true }
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.4)) { controlsFaded = true }
+                try? await Task.sleep(for: .seconds(0.45))
+                guard !Task.isCancelled else { return }
+                withTransaction(Transaction(animation: nil)) { controlsResting = true }
             }
             .onChange(of: deck.online) {
                 if !deck.online {
@@ -432,7 +439,7 @@ struct DeckNowPlaying: View {
                         .padding(.horizontal, 24)
                         .padding(.vertical, 10)
                         lyricScroller(position: position, maxWidth: widePortrait ? 720 : 500, phoneLayout: phoneLayout)
-                            .transition(Self.lyricsArrival(reduceMotion: reduceMotion))
+                            .transition(Self.experiment.contains("notransition") ? .identity : Self.lyricsArrival(reduceMotion: reduceMotion))
                     } else if phoneLayout {
                         phoneArtwork(position: position)
                         titles(track)
@@ -465,7 +472,9 @@ struct DeckNowPlaying: View {
                     if !(fullLyrics && controlsResting) {
                         controls(position: position, companion: companion,
                                  column: widePortrait && !fullLyrics && !phoneLayout ? coverColumn : nil)
-                            .transition(.opacity)
+                            .opacity(fullLyrics && controlsFaded ? 0 : 1)
+                            .allowsHitTesting(!(fullLyrics && controlsFaded))
+                            .transition(.identity)
                     }
                 }
             } else {
@@ -544,7 +553,7 @@ struct DeckNowPlaying: View {
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 .mask {
-                    if reduceTransparency {
+                    if reduceTransparency || Self.experiment.contains("nomask") {
                         Rectangle()
                     } else {
                         VStack(spacing: 0) {
@@ -761,7 +770,6 @@ struct DeckNowPlaying: View {
     }
 
     private func lyricText(_ text: String, distance: Int?, spacious: Bool, phoneLayout: Bool) -> some View {
-        let active = distance == 0
         let depth = reduceTransparency ? 0 : min(distance ?? 0, phoneLayout ? 4 : 3)
         // as Apple Music's: every line one size and weight, the one playing marked only by being bright
         // and in focus. A line that grew and turned bold made SwiftUI redraw its text on the CPU each
@@ -772,20 +780,11 @@ struct DeckNowPlaying: View {
         return Text(text)
             .font(phoneLayout ? .system(.title, weight: .bold) : .system(size: size, weight: .bold))
             .foregroundStyle(Color.primary.opacity(opacity[depth]))
-            .blur(radius: blur[depth])
+            .blur(radius: Self.experiment.contains("noblur") ? 0 : blur[depth])
             .lineSpacing(phoneLayout ? 0 : 4)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: depth)
             .multilineTextAlignment(.leading)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.leading, 14)
-            .overlay(alignment: .leading) {
-                if active {
-                    Capsule()
-                        .fill(deckAccent)
-                        .frame(width: 3)
-                        .accessibilityHidden(true)
-                }
-            }
             .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -799,12 +798,25 @@ struct DeckNowPlaying: View {
 
     private func wakeControls() {
         lastTouch = Date()
-        if controlsResting { withAnimation(.easeOut(duration: 0.25)) { controlsResting = false } }
+        guard controlsResting || controlsFaded else { return }
+        // back in the layout at once, still clear, then faded in
+        withTransaction(Transaction(animation: nil)) { controlsResting = false }
+        Task { @MainActor in
+            await Task.yield()
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) { controlsFaded = false }
+        }
     }
 
     private struct RestKey: Equatable {
         let lyrics: Bool, playing: Bool, scrubbing: Bool, touch: Date
     }
+
+    /// profiling switches for #19, set with EQS_EXP at launch; empty in release builds
+    #if DEBUG
+    static let experiment = ProcessInfo.processInfo.environment["EQS_EXP"] ?? ""
+    #else
+    static let experiment = ""
+    #endif
 
     private func toggleLyrics() {
         withAnimation(reduceMotion ? nil : .snappy) { expandsLyrics.toggle() }

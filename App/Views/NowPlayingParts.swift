@@ -79,10 +79,6 @@ struct SyncLinkLyricsList: View {
                                 .foregroundStyle(Color.primary.opacity(!lyrics.synced || active ? 1 : 0.5))
                                 .multilineTextAlignment(.leading)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.leading, 14)
-                                .overlay(alignment: .leading) {
-                                    if active { Capsule().fill(deckAccent).frame(width: 3).accessibilityHidden(true) }
-                                }
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
