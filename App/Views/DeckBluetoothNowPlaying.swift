@@ -116,6 +116,13 @@ struct DeckBluetoothNowPlaying: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .onChange(of: widePortrait ? coverSize : nil, initial: true) { _, size in coverColumn = size }
                 }
+                // the lyric line under the cover, as Wi-Fi's player has it (#20)
+                if !expandsLyrics, let line = previewLine {
+                    previewLyrics(line)
+                        .frame(maxWidth: widePortrait ? coverColumn ?? 460 : 460)
+                        .padding(.horizontal, 28)
+                        .padding(.top, 8)
+                }
                 titles
                     .frame(maxWidth: widePortrait ? coverColumn ?? 460 : 460)
                     .padding(.horizontal, 28)
@@ -180,6 +187,27 @@ struct DeckBluetoothNowPlaying: View {
                                                      album: albumTitle, seconds: remote.durationSeconds),
               !Task.isCancelled, !online.lines.isEmpty else { return }
         lyrics = SongLyrics(lyrics: online, source: .lrclib)
+    }
+
+    /// the line playing now, or an untimed song's first
+    private var previewLine: String? {
+        guard let lyrics = lyrics?.lyrics, !lyrics.lines.isEmpty else { return nil }
+        guard lyrics.synced else { return lyrics.lines.first?.text }
+        let ms = (scrub.map { Int($0) } ?? remote.elapsedSeconds) * 1000
+        return lyrics.lines.last { $0.ms <= ms }?.text
+    }
+
+    private func previewLyrics(_ line: String) -> some View {
+        Button { withAnimation(.snappy) { expandsLyrics = true } } label: {
+            Text(line)
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(.primary.opacity(0.9))
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Opens lyrics")
     }
 
     /// the cover, or the lyrics in its place
