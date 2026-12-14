@@ -79,6 +79,7 @@ Tap the workspace name at the top to switch between **EQ Studio** and **Deck**. 
 - **Library & Mixes:** Browse and search Songs, Albums, Artists, Genres, Folders, Playlists, and [Mixtape](https://github.com/DiamondBond/q2-mixtape) mixes across iPhone, iPhone Duo, and iPad layouts, with optional **Follow Q2 Accent** theming in Settings.
 - **SyncLink Bluetooth:** Pair over BLE (**Settings → Find Nearby Q2** or **Library → Deck Connection**) to control Q2 playback and browse your cached offline library when away from Wi-Fi.
 - **Dynamic Island, Lock Screen & Control Center:** Control Play/Pause, Next/Previous, and Favourites from the Lock Screen platter, compact/expanded Dynamic Island, and Control Center controls.
+- **Siri & Shortcuts:** "Play or pause Q2 Studio", "Next track on Q2 Studio", "Previous track on Q2 Studio", and the same three as actions in the Shortcuts app.
 
 With EQ Studio installed on the Q2's card, the native EQ Studio workspace can use the same Deck pairing
 for live EQ and card presets. Open EQ Studio after pairing Deck. If the app already has a standalone EQ

@@ -121,8 +121,10 @@ final class DeckLiveActivity {
         return up ? step : -step
     }
 
-    func run(_ action: DeckActivityAction, trackID: String?, isBluetooth: Bool?) async throws {
-        guard UserDefaults.standard.object(forKey: Self.preferenceKey) as? Bool != false else { return }
+    /// A press on the Live Activity or a control, or one of Siri's shortcuts.
+    /// `forActivity` false is for those that work with the Live Activity switched off.
+    func run(_ action: DeckActivityAction, trackID: String?, isBluetooth: Bool?, forActivity: Bool = true) async throws {
+        guard !forActivity || UserDefaults.standard.object(forKey: Self.preferenceKey) as? Bool != false else { return }
         let backgroundTask = BackgroundTaskBox(name: "DeckLiveActivityAction")
         defer { backgroundTask.end() }
         let deck = DeckSession.shared
@@ -151,7 +153,8 @@ final class DeckLiveActivity {
             case .volumeDown, .volumeUp:
                 let link = deck.syncLink
                 link.setVolume(link.volume + Self.volumeStep(max: link.maxVolume, up: action == .volumeUp))
-            case .disconnect, .favourite: break
+            case .favourite: deck.syncLink.toggleFavourite()
+            case .disconnect: break
             }
             try? await Task.sleep(for: .milliseconds(250))
             await bluetoothUpdate?.value
