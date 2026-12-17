@@ -502,11 +502,11 @@ final class DeckSession {
     }
 
     /// An artist page's Play: on Wi-Fi Deck queues their songs in the library's order; over SyncLink the
-    /// Q2 plays every song it files under the artist, in its own order, or, when it starts none (it
+    /// Q2 plays every song whose artist tag names them (q2Name), in its own order, or, when it starts none (it
     /// knows the artist by another name), the first song's album (#12).
     func playArtist(_ artist: DeckLibrary.Artist, tracks: [DeckLibrary.Track], library: DeckLibrary) async {
         guard syncLink.connected, tracks.first?.cardPath != nil else { return await playSongs(tracks) }
-        syncLink.playArtist(artist.name) { [weak self] in
+        syncLink.playArtist(library.q2Name(of: artist)) { [weak self] in
             Task { await self?.playArtistSong(tracks, startingAt: 0, library: library) }
         }
     }

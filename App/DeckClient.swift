@@ -302,6 +302,39 @@ struct DeckLibrary: Decodable {
         return Self.newestFirst(found.sorted().filter { seen.insert(albums[$0].id).inserted }, of: albums)
     }
 
+    /// What to ask the Q2 for to play the artist over SyncLink. It finds songs whose artist tag is LIKE
+    /// the name sent, so the name alone misses "A.R. Rahman, Vairamuthu"; with wildcards it finds those
+    /// too, and is used when every song it brings names the artist (%Air% would bring Fair Play's).
+    func q2Name(of artist: Artist) -> String {
+        let name = artist.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = name.replacingOccurrences(of: ".", with: ". ").split(whereSeparator: \.isWhitespace)
+        let credits = Set(tracks.map(\.a))
+        let page = Dictionary(grouping: tracks(forArtist: artist), by: \.a).mapValues(\.count)
+        func found(_ pattern: String) -> Int {
+            page.reduce(0) { $0 + (Self.like(pattern, $1.key) ? $1.value : 0) }
+        }
+        var best = name
+        for pattern in ["%\(name)%", "%\(parts.joined(separator: "%"))%"] where found(pattern) > found(best) {
+            let brought = credits.filter { Self.like(pattern, $0) }
+            if brought.allSatisfy({ Self.names(artist.id, in: Self.artistKey($0)) }) { best = pattern }
+        }
+        return best
+    }
+
+    /// SQLite's LIKE, for % (its _ is taken as itself: a name with one only finds less here).
+    static func like(_ pattern: String, _ text: String) -> Bool {
+        let pieces = pattern.lowercased().components(separatedBy: "%")
+        var rest = text.lowercased()[...]
+        guard let first = pieces.first, let last = pieces.last, pieces.count > 1 else { return rest == pattern.lowercased() }
+        guard rest.hasPrefix(first) else { return false }
+        rest = rest.dropFirst(first.count)
+        for piece in pieces.dropFirst().dropLast() where !piece.isEmpty {
+            guard let match = rest.range(of: piece) else { return false }
+            rest = rest[match.upperBound...]
+        }
+        return rest.hasSuffix(last)
+    }
+
     /// Whether a credit has the name whole: "air" is in "beck feat. air", not in "fair play". Scripts
     /// written without spaces have no such edge, so there it counts anywhere.
     private static func names(_ name: String, in credit: String) -> Bool {

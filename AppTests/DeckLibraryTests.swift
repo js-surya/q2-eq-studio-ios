@@ -115,6 +115,31 @@ private func library(_ albums: [A], _ tracks: [T] = []) throws -> DeckLibrary {
         #expect(try also("Various Artists") == [] && also("Unknown Artist") == [])
     }
 
+    @Test func theQ2IsAskedForEverySongThatNamesTheArtist() throws {
+        let lib = try library([
+            A(id: "a0", title: "Uyire", artist: "A. R. Rahman"), A(id: "a1", title: "Moon", artist: "Air"),
+            A(id: "a2", title: "Fairground", artist: "Fair Play"), A(id: "a3", title: "Solo", artist: "Adele"),
+            A(id: "a4", title: "Film", artist: "Nobody Tagged"),
+        ], [
+            T(id: "t0", t: "One", a: "A. R. Rahman", al: 0), T(id: "t1", t: "Two", a: "A.R. Rahman, Vairamuthu", al: 0),
+            T(id: "t2", t: "Three", a: "Shreya Ghoshal", al: 0),
+            T(id: "t3", t: "Four", a: "Air", al: 1), T(id: "t4", t: "Five", a: "Air feat. Beck", al: 1),
+            T(id: "t5", t: "Six", a: "Fair Play", al: 2), T(id: "t6", t: "Seven", a: "Adele", al: 3),
+            T(id: "t7", t: "Eight", a: "Singer", al: 4),
+        ])
+        func asked(_ name: String) throws -> String { lib.q2Name(of: try #require(lib.artists.first { $0.name == name })) }
+        #expect(try asked("A. R. Rahman") == "%A.%R.%Rahman%")
+        #expect(try asked("Air") == "Air")  // %Air% would bring Fair Play's
+        #expect(try asked("Adele") == "Adele")  // nothing more to find
+        #expect(try asked("Nobody Tagged") == "Nobody Tagged")
+    }
+
+    @Test(arguments: [("%A.%R.%Rahman%", "a.r. rahman, Vairamuthu", true), ("Air", "air", true), ("Air", "Fair", false),
+                      ("%Air%", "Fair Play", true), ("A%", "BA", false), ("%b", "ab", true), ("%b", "abc", false), ("", "", true)])
+    func likeIsSQLites(pattern: String, text: String, matches: Bool) {
+        #expect(DeckLibrary.like(pattern, text) == matches)
+    }
+
     @Test func anAlbumListedTwiceIsNotAGuests() throws {
         let lib = try library([
             A(id: "a0", title: "Own", artist: "Band"), A(id: "a0", title: "Own", artist: "Band"),
