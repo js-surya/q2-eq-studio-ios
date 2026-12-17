@@ -566,7 +566,7 @@ struct DeckBluetoothNowPlaying: View {
             Image(systemName: "speaker.fill")
             DeckSliderTrack(progress: limit > 0 ? level / Double(limit) : 0,
                             tracking: volumeDraft != nil,
-                            fill: .primary.opacity(0.68)) { fraction in
+                            fill: .primary.opacity(0.68), relative: true) { fraction in
                 guard remote.connected else { return }
                 let next = fraction * Double(limit)
                 volumeDraft = next

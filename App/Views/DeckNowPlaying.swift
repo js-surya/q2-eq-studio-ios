@@ -911,7 +911,7 @@ struct DeckNowPlaying: View {
         return HStack(spacing: 10) {
             Image(systemName: "speaker.fill")
             DeckSliderTrack(progress: level / Double(limit), tracking: volumeDraft != nil,
-                            fill: .primary.opacity(0.68)) { fraction in
+                            fill: .primary.opacity(0.68), relative: true) { fraction in
                 if deck.online, !settingVolume { volumeDraft = fraction * Double(limit) }
             } onEnd: { fraction in
                 setVolume(fraction * Double(limit))
@@ -1164,8 +1164,23 @@ struct DeckSliderTrack: View {
     let progress: Double
     let tracking: Bool
     let fill: Color
+    /// A drag moves it from where it is, and a tap does nothing: for the volume, where a touch at the end
+    /// of the track, or on the speaker beside it, went straight to the loudest (#23)
+    var relative = false
     let onChange: (Double) -> Void
     let onEnd: (Double) -> Void
+    @State private var drag: (from: CGPoint, progress: Double)?
+
+    static func dragged(from progress: Double, by distance: CGFloat, width: CGFloat) -> Double {
+        width > 0 ? min(1, max(0, progress + distance / width)) : progress
+    }
+
+    private func place(_ value: DragGesture.Value, width: CGFloat) -> Double {
+        guard relative else { return min(1, max(0, value.location.x / width)) }
+        // where it was when this drag began: a cancelled one leaves its own behind
+        if drag?.from != value.startLocation { drag = (value.startLocation, progress) }
+        return Self.dragged(from: drag?.progress ?? progress, by: value.translation.width, width: width)
+    }
 
     var body: some View {
         GeometryReader { proxy in
@@ -1186,12 +1201,13 @@ struct DeckSliderTrack: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0)
+            .gesture(DragGesture(minimumDistance: relative ? 4 : 0)
                 .onChanged { value in
-                    if width > 0 { onChange(min(1, max(0, value.location.x / width))) }
+                    if width > 0 { onChange(place(value, width: width)) }
                 }
                 .onEnded { value in
-                    if width > 0 { onEnd(min(1, max(0, value.location.x / width))) }
+                    if width > 0 { onEnd(place(value, width: width)) }
+                    drag = nil
                 })
         }
     }
