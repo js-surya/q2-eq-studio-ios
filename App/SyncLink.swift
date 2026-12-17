@@ -75,6 +75,9 @@ final class SyncLinkRemote: NSObject {
     @ObservationIgnored private var writer: CBCharacteristic?
     @ObservationIgnored private var discoveryTimeout: Task<Void, Never>?
     @ObservationIgnored private var playTimeout: Task<Void, Never>?
+    /// How long a play request may take. A Q2 left alone for half a minute confirmed one after 4.4 s,
+    /// else in under 1 s; a song is looked up first, in the same wait.
+    private static let playWait = Duration.seconds(10)
     @ObservationIgnored private var statusRefresh: Task<Void, Never>?
     @ObservationIgnored private var lastVolumeSet: (target: Int, at: ContinuousClock.Instant)?
     @ObservationIgnored private var pendingReconnectID: UUID?
@@ -306,7 +309,7 @@ final class SyncLinkRemote: NSObject {
             self.send(0x18, payload: SyncLinkPlaylist.play(index: index, id: id))
             self.playTimeout?.cancel()
             self.playTimeout = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(6))
+                try? await Task.sleep(for: Self.playWait)
                 guard !Task.isCancelled, let self, self.playRequest == path else { return }
                 self.failPlay("The Q2 didn't confirm the track. Refresh the saved library over Wi-Fi if files have changed.")
             }
@@ -315,7 +318,7 @@ final class SyncLinkRemote: NSObject {
 
     /// Every song the Q2 files under artist, in the Q2's own order (a play request of type 9, the
     /// artist in its keyword, from the first): the artist page's Play (#12). For an artist it doesn't
-    /// know the Q2 sends a notice (0x1a, "File Not Found"), and fallback runs then, or after 4 s with
+    /// know the Q2 sends a notice (0x1a, "File Not Found"), and fallback runs then, or after playWait with
     /// neither that nor a new queue.
     func playArtist(_ artist: String, fallback: @escaping @MainActor () -> Void) {
         let name = artist.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -325,7 +328,7 @@ final class SyncLinkRemote: NSObject {
         send(0x18, payload: SyncLinkArtist.play(name))
         playTimeout?.cancel()
         playTimeout = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(4))
+            try? await Task.sleep(for: Self.playWait)
             guard !Task.isCancelled, let self, let fallback = self.artistPlay else { return }
             self.artistPlay = nil
             fallback()
@@ -347,7 +350,7 @@ final class SyncLinkRemote: NSObject {
         playError = nil
         searchForTrack(lookup)
         playTimeout = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(6))
+            try? await Task.sleep(for: Self.playWait)
             guard !Task.isCancelled, let self, self.playRequest == path else { return }
             self.failPlay("The Q2 didn't confirm the track. Refresh the saved library over Wi-Fi if files have changed.")
         }
