@@ -506,8 +506,13 @@ final class DeckSession {
     /// knows the artist by another name), the first song's album (#12).
     func playArtist(_ artist: DeckLibrary.Artist, tracks: [DeckLibrary.Track], library: DeckLibrary) async {
         guard syncLink.connected, tracks.first?.cardPath != nil else { return await playSongs(tracks) }
-        syncLink.playArtist(library.q2Name(of: artist)) { [weak self] in
+        let album: @MainActor () -> Void = { [weak self] in
             Task { await self?.playArtistSong(tracks, startingAt: 0, library: library) }
+        }
+        let name = library.q2Name(of: artist)
+        syncLink.playArtist(name) { [weak self] in
+            guard let self, name.contains("%") else { return album() }
+            self.syncLink.playArtist(artist.name, fallback: album)  // a Q2 that takes no wildcards
         }
     }
 
