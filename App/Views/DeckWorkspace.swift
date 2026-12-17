@@ -556,8 +556,13 @@ struct DeckLibraryView: View {
             } else {
                 libraryContent
                     .navigationDestination(for: DeckLibraryRoute.self) { route in
-                        if let library { destination(route, library: library) }
-                        else { ProgressView("Reading the Q2 library…") }
+                        Group {
+                            if let library { destination(route, library: library) }
+                            else { ProgressView("Reading the Q2 library…") }
+                        }
+                        // the bar at the bottom is outside the NavigationStack, so a page opened from the
+                        // Library isn't moved clear of it: its last rows stayed under the bar (#11)
+                        .contentMargins(.bottom, 76, for: .scrollContent)
                     }
             }
         }
