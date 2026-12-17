@@ -203,6 +203,8 @@ struct DeckLibrary: Decodable {
     let genres: [Genre]
     let albumOrder: [AlbumSort: [Int]]
     let songOrder: [SongSort: [Int]]
+    /// each song credit (artistKey) to the albums with a song of it
+    private let creditAlbums: [String: Set<Int>]
 
     private enum CodingKeys: String, CodingKey { case albums, tracks }
 
@@ -214,6 +216,9 @@ struct DeckLibrary: Decodable {
         self.tracks = tracks
         artists = Self.groupArtists(albums)
         let byAlbum = Dictionary(grouping: tracks.indices, by: { tracks[$0].al })
+        var albumsByCredit: [String: Set<Int>] = [:]
+        for track in tracks where albums.indices.contains(track.al) { albumsByCredit[track.a, default: []].insert(track.al) }
+        creditAlbums = Dictionary(albumsByCredit.map { (Self.artistKey($0.key), $0.value) }, uniquingKeysWith: { $0.union($1) })
         let albumOrder = Self.sortAlbums(albums)
         self.albumOrder = albumOrder
         let unfiled = tracks.indices.filter { !albums.indices.contains(tracks[$0].al) }
@@ -285,6 +290,34 @@ struct DeckLibrary: Decodable {
         let albumSet = Set(artist.albumIndices)
         let byAlbum = Dictionary(grouping: tracks.filter { albumSet.contains($0.al) }, by: \.al)
         return artist.albumIndices.flatMap { byAlbum[$0, default: []] }
+    }
+
+    /// Others' albums with a song that names the artist, newest first: a soundtrack, a compilation, a
+    /// "B feat. A" (the Q2's own Also Appears On…) (#24).
+    func alsoAppearsOn(_ artist: Artist) -> [Int] {
+        guard !artist.id.isEmpty, artist.id != Self.compilationKey else { return [] }
+        var found = Set<Int>()
+        for (credit, albums) in creditAlbums where Self.names(artist.id, in: credit) { found.formUnion(albums) }
+        var seen = Set(artist.albumIndices.map { albums[$0].id })  // an album can be listed twice
+        return Self.newestFirst(found.sorted().filter { seen.insert(albums[$0].id).inserted }, of: albums)
+    }
+
+    /// Whether a credit has the name whole: "air" is in "beck feat. air", not in "fair play". Scripts
+    /// written without spaces have no such edge, so there it counts anywhere.
+    private static func names(_ name: String, in credit: String) -> Bool {
+        func joins(_ a: Character?, _ b: Character?) -> Bool {
+            guard let a, let b, let x = a.unicodeScalars.first, let y = b.unicodeScalars.first else { return false }
+            // up to 0x52f: Latin, Greek and Cyrillic
+            return (a.isLetter || a.isNumber) && (b.isLetter || b.isNumber) && x.value < 0x530 && y.value < 0x530
+        }
+        var from = credit.startIndex
+        while let match = credit.range(of: name, range: from..<credit.endIndex) {
+            let before = match.lowerBound > credit.startIndex ? credit[credit.index(before: match.lowerBound)] : nil
+            let after = match.upperBound < credit.endIndex ? credit[match.upperBound] : nil
+            if !joins(before, name.first), !joins(name.last, after) { return true }
+            from = credit.index(after: match.lowerBound)
+        }
+        return false
     }
 
     static func letterGroup(for title: String, ignoreLeadingThe: Bool = true) -> String {
@@ -377,10 +410,21 @@ struct DeckLibrary: Decodable {
         artistParts(credit).joined(separator: ", ")
     }
 
+    private static let compilationKey = artistKey("Various Artists")
+
+    private static func newestFirst(_ indices: some Sequence<Int>, of albums: [Album]) -> [Int] {
+        indices.sorted { lhs, rhs in
+            let a = albums[lhs], b = albums[rhs]
+            let yearA = a.year ?? 0, yearB = b.year ?? 0
+            if yearA != yearB { return yearA > yearB }
+            let order = a.title.localizedStandardCompare(b.title)
+            return order == .orderedSame ? lhs < rhs : order == .orderedAscending
+        }
+    }
+
     private static func groupArtists(_ albums: [Album]) -> [Artist] {
         let credits = Dictionary(uniqueKeysWithValues: Set(albums.map(\.artist)).map { ($0, artistParts($0)) })
         let knownNames = Set(credits.values.map { artistKey($0.joined(separator: ", ")) })
-        let compilation = artistKey("Various Artists")
         var groups: [String: Artist] = [:]
         var seenAlbums: [String: Set<String>] = [:]
         for (index, album) in albums.enumerated() {
@@ -389,7 +433,7 @@ struct DeckLibrary: Decodable {
             var groupName = name
             // A long credit can extend a known album artist. Keep short comma names intact
             // and keep the original credit on each album.
-            if parts.count >= 3 || parts.dropFirst().contains(where: { artistKey($0) == compilation }) {
+            if parts.count >= 3 || parts.dropFirst().contains(where: { artistKey($0) == compilationKey }) {
                 for count in (1..<parts.count).reversed() {
                     let prefix = parts.prefix(count).joined(separator: ", ")
                     if knownNames.contains(artistKey(prefix)) {
@@ -404,14 +448,7 @@ struct DeckLibrary: Decodable {
                 .albumIndices.append(index)
         }
         return groups.values.map { group in
-            let sorted = group.albumIndices.sorted { lhs, rhs in
-                let a = albums[lhs], b = albums[rhs]
-                let yearA = a.year ?? 0, yearB = b.year ?? 0
-                if yearA != yearB { return yearA > yearB }
-                let order = a.title.localizedStandardCompare(b.title)
-                return order == .orderedSame ? lhs < rhs : order == .orderedAscending
-            }
-            return Artist(id: group.id, name: group.name, albumIndices: sorted)
+            Artist(id: group.id, name: group.name, albumIndices: newestFirst(group.albumIndices, of: albums))
         }.sorted { lhs, rhs in
             let order = lhs.name.localizedStandardCompare(rhs.name)
             return order == .orderedSame ? lhs.id < rhs.id : order == .orderedAscending

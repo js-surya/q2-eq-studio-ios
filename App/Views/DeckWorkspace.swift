@@ -1386,6 +1386,7 @@ private struct DeckArtistAlbumsView: View {
     var body: some View {
         let songs = library.tracks(forArtist: artist)
         let preview = Array(songs.prefix(10))
+        let also = library.alsoAppearsOn(artist)
         List {
             VStack(spacing: 10) {
                 if let index = artist.albumIndices.first(where: { library.albums[$0].art == true })
@@ -1434,6 +1435,14 @@ private struct DeckArtistAlbumsView: View {
                                     .foregroundStyle(deckAccent)
                             }
                         }
+                    }
+                }
+                .listRowBackground(Color.rowBackgroundBase)
+            }
+            if !also.isEmpty {
+                Section("Also Appears On") {
+                    ForEach(also, id: \.self) { index in
+                        DeckAlbumLink(deck: deck, library: library, index: index)
                     }
                 }
                 .listRowBackground(Color.rowBackgroundBase)

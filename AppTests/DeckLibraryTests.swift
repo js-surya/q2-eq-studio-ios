@@ -93,6 +93,43 @@ private func library(_ albums: [A], _ tracks: [T] = []) throws -> DeckLibrary {
         #expect(lib.artists.map(\.albumIndices) == [[0]])
     }
 
+    @Test func anArtistAlsoAppearsOnOthersAlbums() throws {
+        let lib = try library([
+            A(id: "a0", title: "Own", artist: "Air", year: 2000),
+            A(id: "a1", title: "Soundtrack", artist: "Various Artists", year: 1999),
+            A(id: "a2", title: "Guest", artist: "Beck", year: 2005),
+            A(id: "a3", title: "Fairground", artist: "Fair Play"),
+            A(id: "a4", title: "Rip", artist: ""),
+        ], [
+            T(id: "t0", t: "One", a: "Air", al: 0),
+            T(id: "t1", t: "Two", a: "AIR", al: 1), T(id: "t2", t: "Three", a: "Somebody", al: 1),
+            T(id: "t3", t: "Four", a: "Beck feat. Air", al: 2), T(id: "t4", t: "Five", a: "Air; Beck", al: 2),
+            T(id: "t5", t: "Six", a: "Fair Play", al: 3),  // a name inside another's
+            T(id: "t6", t: "Seven", a: "Air", al: 9),  // on no album
+        ])
+        func also(_ name: String) throws -> [Int] {
+            lib.alsoAppearsOn(try #require(lib.artists.first { $0.name == name }))
+        }
+        #expect(try also("Air") == [2, 1])  // newest first, each once, not their own
+        #expect(try also("Beck") == [])
+        #expect(try also("Various Artists") == [] && also("Unknown Artist") == [])
+    }
+
+    @Test func anAlbumListedTwiceIsNotAGuests() throws {
+        let lib = try library([
+            A(id: "a0", title: "Own", artist: "Band"), A(id: "a0", title: "Own", artist: "Band"),
+            A(id: "a1", title: "Hits", artist: "Various Artists"), A(id: "a1", title: "Hits", artist: "Various Artists"),
+        ], (0..<4).map { T(id: "t\($0)", t: "Song", a: "Band", al: $0) })
+        #expect(lib.alsoAppearsOn(try #require(lib.artists.first { $0.name == "Band" })) == [2])
+    }
+
+    @Test func aGuestNamedInJapanese() throws {
+        // no spaces between names there, so a name counts wherever it is
+        let lib = try library([A(id: "a0", title: "Own", artist: "椎名林檎"), A(id: "a1", title: "Duet", artist: "宇多田ヒカル")],
+                              [T(id: "t0", t: "二時間だけのバカンス", a: "宇多田ヒカルと椎名林檎", al: 1)])
+        #expect(lib.alsoAppearsOn(try #require(lib.artists.first { $0.name == "椎名林檎" })) == [1])
+    }
+
     @Test func untitledArtistIsUnknown() throws {
         #expect(try library([A(id: "a0", title: "Rip", artist: "")]).artists.map(\.name) == ["Unknown Artist"])
     }
