@@ -505,8 +505,8 @@ final class DeckSession {
     /// Q2 plays every song it files under the artist, in its own order, or, when it starts none (it
     /// knows the artist by another name), the first song's album (#12).
     func playArtist(_ artist: DeckLibrary.Artist, tracks: [DeckLibrary.Track], library: DeckLibrary) async {
-        guard syncLink.connected, let path = tracks.first?.cardPath else { return await playSongs(tracks) }
-        syncLink.playArtist(artist.name, path: path) { [weak self] in
+        guard syncLink.connected, tracks.first?.cardPath != nil else { return await playSongs(tracks) }
+        syncLink.playArtist(artist.name) { [weak self] in
             Task { await self?.playArtistSong(tracks, startingAt: 0, library: library) }
         }
     }

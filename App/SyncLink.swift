@@ -303,7 +303,7 @@ final class SyncLinkRemote: NSObject {
                 if self.playRequest == path { self.playRequest = nil }
                 return fallback()
             }
-            self.send(0x18, payload: SyncLinkPlaylist.play(path, index: index, id: id))
+            self.send(0x18, payload: SyncLinkPlaylist.play(index: index, id: id))
             self.playTimeout?.cancel()
             self.playTimeout = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(6))
@@ -316,15 +316,13 @@ final class SyncLinkRemote: NSObject {
     /// Every song the Q2 files under artist, in the Q2's own order (a play request of type 9, the
     /// artist in its keyword, from the first): the artist page's Play (#12). For an artist it doesn't
     /// know the Q2 sends a notice (0x1a, "File Not Found"), and fallback runs then, or after 4 s with
-    /// neither that nor a new queue. path: a song of the artist's, sent as the Q2's own app sends one.
-    func playArtist(_ artist: String, path: String, fallback: @escaping @MainActor () -> Void) {
+    /// neither that nor a new queue.
+    func playArtist(_ artist: String, fallback: @escaping @MainActor () -> Void) {
         let name = artist.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard connected, playRequest == nil, artistPlay == nil, !name.isEmpty, path.hasPrefix("/mnt/mmc/") else {
-            return fallback()
-        }
+        guard connected, playRequest == nil, artistPlay == nil, !name.isEmpty else { return fallback() }
         artistPlay = fallback
         playError = nil
-        send(0x18, payload: SyncLinkArtist.play(name, path: path))
+        send(0x18, payload: SyncLinkArtist.play(name))
         playTimeout?.cancel()
         playTimeout = Task { [weak self] in
             try? await Task.sleep(for: .seconds(4))
@@ -414,24 +412,14 @@ final class SyncLinkRemote: NSObject {
         }
         // The firmware selects by index within its own search results. The SD path verifies the match.
         self.trackSearch = nil
-        var fields: [UInt8]
         switch trackSearch.lookup {
-        case .song:
-            fields = SyncLinkMessage.number(1, 18)
+        case let .song(query, _):
+            send(0x18, payload: SyncLinkSearch.play(query, index: index))
+        case let .album(title, _):
+            send(0x18, payload: SyncLinkAlbum.play(SyncLinkMessage.text(6, in: songs[index]) ?? title, index: index))
         case .folder:
             return
-        case let .album(title, _):
-            let song = songs[index]
-            var keyword: [UInt8] = []
-            if let artist = SyncLinkMessage.text(5, in: song) { keyword += SyncLinkMessage.string(2, artist) }
-            if let genre = SyncLinkMessage.text(7, in: song) { keyword += SyncLinkMessage.string(6, genre) }
-            keyword += SyncLinkMessage.string(8, SyncLinkMessage.text(6, in: song) ?? title)
-            fields = SyncLinkMessage.number(1, 8) + SyncLinkMessage.blob(2, keyword)
         }
-        fields += SyncLinkMessage.string(3, path)
-        if index != 0 { fields += SyncLinkMessage.number(4, UInt64(index)) }
-        if case let .song(query, _) = trackSearch.lookup { fields += SyncLinkMessage.string(8, query) }
-        send(0x18, payload: fields)
     }
 
     func clearPlayError() { playError = nil }
@@ -594,10 +582,11 @@ final class SyncLinkRemote: NSObject {
         guard let peripheral else { return stamp }
         let length = min(180, peripheral.maximumWriteValueLength(for: .withoutResponse))
         guard length > 0 else { return stamp }
-        for start in stride(from: 0, to: frame.count, by: length) {
-            outgoing.append(Data(frame[start..<min(start + length, frame.count)]))
-        }
+        let writes = SyncLinkMessage.writes(frame, limit: length)
+        outgoing += writes
         flush()
+        // what went out, for a message the Q2 doesn't answer (#22): waiting is the writes iOS hasn't taken yet
+        syncLinkLog.info("sent \(command, privacy: .public)/\(kind, privacy: .public): \(frame.count, privacy: .public) bytes in \(writes.count, privacy: .public), waiting \(self.outgoing.count, privacy: .public)")
         return stamp
     }
 
@@ -830,6 +819,11 @@ enum SyncLinkMessage {
         return stamp + [command, kind, 0, 0] + length + payload
     }
 
+    /// The frame in pieces of at most limit bytes, in order.
+    static func writes(_ frame: [UInt8], limit: Int) -> [Data] {
+        stride(from: 0, to: frame.count, by: limit).map { Data(frame[$0..<min($0 + limit, frame.count)]) }
+    }
+
     static func word(_ data: [UInt8], at offset: Int) -> UInt32 {
         data.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self)) }
     }
@@ -918,6 +912,25 @@ enum SyncLinkMessage {
     }
 }
 
+/// An album's song over SyncLink: a play request of type 8, the Q2's own name for the album in its keyword
+/// and the song's place in the Q2's list of it. No path: handlePlayUrlResponse (V1.39's demo) reads one for
+/// type 16, a folder's songs, alone, and a long one splits the request over two writes (#22).
+enum SyncLinkAlbum {
+    static func play(_ album: String, index: Int) -> [UInt8] {
+        SyncLinkMessage.number(1, 8) + SyncLinkMessage.blob(2, SyncLinkMessage.string(8, album))
+            + (index == 0 ? [] : SyncLinkMessage.number(4, UInt64(index)))
+    }
+}
+
+/// A song found by the Q2's search: type 18, the search and the song's place in its results. No path, as
+/// for an album's (#22).
+enum SyncLinkSearch {
+    static func play(_ query: String, index: Int) -> [UInt8] {
+        SyncLinkMessage.number(1, 18) + (index == 0 ? [] : SyncLinkMessage.number(4, UInt64(index)))
+            + SyncLinkMessage.string(8, query)
+    }
+}
+
 /// Folder play over SyncLink, as the Q2's stock firmware does it (handleBrowseFolderResponse and
 /// startPlayFolderSong in V1.39's demo):
 /// - BrowsePathReq, command 0x03 kind 2: 1 the first item, 2 how many, 3 the list (4: a directory),
@@ -961,20 +974,19 @@ enum SyncLinkFolder {
 /// An artist's songs over SyncLink (handlePlayUrlResponse in V1.39's demo, type 9: getMusicBySonger,
 /// played with startPlayClassSong): the Q2 makes the list and plays the entry at field 4. Its order is
 /// the Q2's own (a Q2 gave "Speak to Me", "The Great Gig in the Sky", "Breathe" for 0, 1, 2), and no
-/// request lists it, so only the first is asked for. A Q2 took these bytes and queued the artist's 18
-/// songs.
+/// request lists it, so only the first is asked for. A Q2 queued the artist's 18 songs. No path (#22).
 enum SyncLinkArtist {
-    static func play(_ artist: String, path: String) -> [UInt8] {
+    static func play(_ artist: String) -> [UInt8] {
         SyncLinkMessage.number(1, 9) + SyncLinkMessage.blob(2, SyncLinkMessage.string(2, artist))
-            + SyncLinkMessage.string(3, path) + SyncLinkMessage.number(4, 0)
+            + SyncLinkMessage.number(4, 0)
     }
 }
 
 /// Playlists over SyncLink (V1.39's demo; tried on a Q2): GetPlaylistSong, command 0x2d kind 2, field 1
 /// the first song, 2 how many, 3 the Q2's playlist id, answers 0x2f with 1 the playlist's size and 2 each
 /// song (3 its path), in the Q2's order; an id past the last answers nothing. A play request of type 15
-/// (getMusicByPlayList) with 3 the song's path, 4 its index and 5 the id plays the playlist from it: a Q2
-/// gave 2 of 30 for playlist 1's third song.
+/// (getMusicByPlayList) with 4 the song's index and 5 the id plays the playlist from it: a Q2 gave 2 of 30
+/// for playlist 1's third song. No path (#22).
 enum SyncLinkPlaylist {
     static func songs(id: Int, count: Int) -> [UInt8] {
         SyncLinkMessage.number(1, 0) + SyncLinkMessage.number(2, UInt64(max(1, count))) + SyncLinkMessage.number(3, UInt64(id))
@@ -987,8 +999,8 @@ enum SyncLinkPlaylist {
         return total == 0 && paths.isEmpty ? nil : (total, paths)
     }
 
-    static func play(_ path: String, index: Int, id: Int) -> [UInt8] {
-        SyncLinkMessage.number(1, 15) + SyncLinkMessage.string(3, path) + SyncLinkMessage.number(4, UInt64(index))
+    static func play(index: Int, id: Int) -> [UInt8] {
+        SyncLinkMessage.number(1, 15) + SyncLinkMessage.number(4, UInt64(index))
             + SyncLinkMessage.number(5, UInt64(id))
     }
 }
