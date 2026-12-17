@@ -586,7 +586,7 @@ final class SyncLinkRemote: NSObject {
         outgoing += writes
         flush()
         // what went out, for a message the Q2 doesn't answer (#22): waiting is the writes iOS hasn't taken yet
-        syncLinkLog.info("sent \(command, privacy: .public)/\(kind, privacy: .public): \(frame.count, privacy: .public) bytes in \(writes.count, privacy: .public), waiting \(self.outgoing.count, privacy: .public)")
+        syncLinkLog.notice("sent \(command, privacy: .public)/\(kind, privacy: .public): \(frame.count, privacy: .public) bytes in \(writes.count, privacy: .public), waiting \(self.outgoing.count, privacy: .public)")
         return stamp
     }
 
