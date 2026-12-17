@@ -395,11 +395,11 @@ final class SyncLinkRemote: NSObject {
         case let .album(_, paths):
             guard command == 0x22 else { return }
             songs = SyncLinkMessage.repeatedBytes(2, in: payload)
-            let count = SyncLinkMessage.integer(1, in: payload) ?? UInt64(songs.count)
-            guard count <= UInt64(paths.count),
-                  songs.allSatisfy({ SyncLinkMessage.text(3, in: $0).map(paths.contains) == true }) else {
-                failPlay("The Q2 returned a different album list. Refresh Library over Wi-Fi or pick the track from Songs.")
-                return
+            if SyncLinkAlbum.place(of: path, in: payload, album: paths) == nil {
+                // one name for two albums (or one Deck makes two of, by its album artists), or more songs
+                // than the Q2 lists: the song from its folder, whose songs follow it
+                return searchForTrack(.folder(directory: String(path[..<(path.lastIndex(of: "/") ?? path.endIndex)]),
+                                              title: "", offset: 0))
             }
         }
         guard let index = songs.firstIndex(where: { SyncLinkMessage.text(3, in: $0) == path }) else {
@@ -916,6 +916,15 @@ enum SyncLinkMessage {
 /// and the song's place in the Q2's list of it. No path: handlePlayUrlResponse (V1.39's demo) reads one for
 /// type 16, a folder's songs, alone, and a long one splits the request over two writes (#22).
 enum SyncLinkAlbum {
+    /// The song's place in the Q2's list of the album (its answer's field 1 the size, 2 each song), or nil
+    /// when the list isn't that album: the Q2 goes by the name alone, so it can hold another's songs.
+    static func place(of path: String, in payload: [UInt8], album paths: Set<String>) -> Int? {
+        let songs = SyncLinkMessage.repeatedBytes(2, in: payload).map { SyncLinkMessage.text(3, in: $0) }
+        let count = SyncLinkMessage.integer(1, in: payload) ?? UInt64(songs.count)
+        guard count <= UInt64(paths.count), songs.allSatisfy({ $0.map(paths.contains) == true }) else { return nil }
+        return songs.firstIndex(of: path)
+    }
+
     static func play(_ album: String, index: Int) -> [UInt8] {
         SyncLinkMessage.number(1, 8) + SyncLinkMessage.blob(2, SyncLinkMessage.string(8, album))
             + (index == 0 ? [] : SyncLinkMessage.number(4, UInt64(index)))

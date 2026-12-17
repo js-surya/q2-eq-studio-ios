@@ -47,6 +47,18 @@ private func fitsOneWrite(_ payload: [UInt8]) -> Bool {
         #expect(SyncLinkMessage.integer(5, in: playlist) == 1)
     }
 
+    @Test func anAlbumsSongIsFoundInTheQ2sListOfThatAlbum() {
+        func list(_ paths: [String], total: Int) -> [UInt8] {
+            SyncLinkMessage.number(1, UInt64(total)) + paths.flatMap { SyncLinkMessage.blob(2, SyncLinkMessage.string(3, $0)) }
+        }
+        let ours: Set = ["/mnt/mmc/a.flac", "/mnt/mmc/b.flac"]
+        #expect(SyncLinkAlbum.place(of: "/mnt/mmc/b.flac", in: list(["/mnt/mmc/a.flac", "/mnt/mmc/b.flac"], total: 2), album: ours) == 1)
+        // the Q2 files another album's song under the same name: its queue would hold both
+        #expect(SyncLinkAlbum.place(of: "/mnt/mmc/b.flac", in: list(["/mnt/mmc/b.flac", "/mnt/mmc/c.flac"], total: 2), album: ours) == nil)
+        #expect(SyncLinkAlbum.place(of: "/mnt/mmc/b.flac", in: list(["/mnt/mmc/b.flac"], total: 3), album: ours) == nil)
+        #expect(SyncLinkAlbum.place(of: "/mnt/mmc/b.flac", in: list(["/mnt/mmc/a.flac"], total: 2), album: ours) == nil)
+    }
+
     @Test func aLongMessageSplitsInOrder() {
         // a folder's song needs its path: this one takes two writes, and they make the same message
         let frame = SyncLinkMessage.frame(sequence: 100, command: 0x18, kind: 3,
