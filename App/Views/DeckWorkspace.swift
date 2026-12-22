@@ -609,7 +609,7 @@ struct DeckLibraryView: View {
                 } description: {
                     Text(error)
                 } actions: {
-                    Button("Retry") { retry += 1 }.buttonStyle(.glassProminent)
+                    Button("Retry") { retry += 1 }.buttonStyle(.glassProminent).tint(deckAccent)
                 }
             } else {
                 ProgressView("Reading the Q2 library…")
@@ -2426,8 +2426,10 @@ struct DeckNoSavedLibrary: View {
     }
 
     private func wideButton(_ title: String, action: @escaping () -> Void) -> some View {
+        // the library screen's tint is .primary (white in dark mode), which would fill it white on white text
         Button(action: action) { Text(title).frame(maxWidth: .infinity) }
             .buttonStyle(.glassProminent)
+            .tint(deckAccent)
             .controlSize(.large)
     }
 
