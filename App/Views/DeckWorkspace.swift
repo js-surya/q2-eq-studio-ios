@@ -948,6 +948,10 @@ struct DeckLibraryView: View {
             navigation.catalog = cached
             navigation.recentSongIDs = DeckLibraryCache.recentlyAdded(for: savedLink)
         }
+        // covers a library saved with Bluetooth on is still missing come over Wi-Fi; Bluetooth stays the link
+        if deck.syncLink.connected, let link = deck.link, link.key == savedLink.key, let library {
+            deck.syncAlbumCovers(library, for: DeckClient(link: link))
+        }
         guard let client = deck.firstLibraryClient(hasLibrary: library != nil), client.link.key == savedLink.key,
               !Task.isCancelled else { return }
         savingOverWifi = deck.syncLink.connected

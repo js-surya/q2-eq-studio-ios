@@ -283,7 +283,7 @@ final class DeckSession {
             }
             DeckLibraryCache.savePlaylists(entries, for: link)
             for index in entries.indices where entries[index].tracks == nil {
-                guard !Task.isCancelled, self?.wifiLink?.key == link.key else { return }
+                guard !Task.isCancelled, self?.link?.key == link.key else { return }
                 if let ids = try? await client.playlist(entries[index].id) {
                     entries[index].tracks = ids
                     DeckLibraryCache.savePlaylists(entries, for: link)
@@ -324,7 +324,8 @@ final class DeckSession {
             var saved = 0
             var consecutiveFailures = 0
             for path in missing {
-                guard let self, !Task.isCancelled, !box.expired, self.wifiLink?.key == targetKey else { return }
+                // link, not wifiLink: a first library saved with Bluetooth on takes its covers over Wi-Fi too
+                guard let self, !Task.isCancelled, !box.expired, self.link?.key == targetKey else { return }
                 let outcome = await Self.fetchAndSaveCover(path: path, size: size, client: client)
                 switch outcome {
                 case true:
