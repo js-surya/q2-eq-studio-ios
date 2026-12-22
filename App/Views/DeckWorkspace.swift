@@ -1247,8 +1247,8 @@ extension View {
                         Text(summary)
                             .font(.footnote)
                             .foregroundStyle(.secondary)
+                        // the search field's width: capped and left-aligned, Play alone stopped short of it
                         DeckPlayButtons(deck: deck, tracks: tracks, showsQueueMenu: true, onPlay: onPlay)
-                            .frame(maxWidth: 306)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 20)
