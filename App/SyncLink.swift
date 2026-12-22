@@ -92,7 +92,7 @@ final class SyncLinkRemote: NSObject {
     /// An artist's songs asked for (playArtist): what to do if the Q2 starts none
     @ObservationIgnored private var artistPlay: (@MainActor () -> Void)?
     @ObservationIgnored private var incoming: [UInt8] = []
-    @ObservationIgnored private var outgoing = SyncLinkWrites(canConfirm: false)
+    @ObservationIgnored private var outgoing: [Data] = []
 
     private var savedDeviceUUID: UUID? {
         UserDefaults.standard.string(forKey: Self.lastDeviceIDKey).flatMap(UUID.init(uuidString:))
@@ -238,7 +238,7 @@ final class SyncLinkRemote: NSObject {
         trackSearch = nil
         statusStamp = nil
         incoming.removeAll()
-        outgoing.reset()
+        outgoing.removeAll()
         status = "Bluetooth disconnected"
         if wasConnected { onPlaybackChange?() }
     }
@@ -586,18 +586,17 @@ final class SyncLinkRemote: NSObject {
         let length = min(180, peripheral.maximumWriteValueLength(for: .withoutResponse))
         guard length > 0 else { return stamp }
         let writes = SyncLinkMessage.writes(frame, limit: length)
-        if connected { outgoing.confirmWhenIdle() }
-        outgoing.add(writes)
+        outgoing += writes
         flush()
         // what went out, for a message the Q2 doesn't answer (#22): waiting is the writes iOS hasn't taken yet
-        syncLinkLog.notice("sent \(command, privacy: .public)/\(kind, privacy: .public): \(frame.count, privacy: .public) bytes in \(writes.count, privacy: .public), waiting \(self.outgoing.waiting, privacy: .public)")
+        syncLinkLog.notice("sent \(command, privacy: .public)/\(kind, privacy: .public) stamp \(stamp, privacy: .public): \(frame.count, privacy: .public) bytes in \(writes.count, privacy: .public), waiting \(self.outgoing.count, privacy: .public)")
         return stamp
     }
 
     private func flush() {
         guard let peripheral, let writer else { return }
-        while let piece = outgoing.next(canSendWithoutResponse: peripheral.canSendWriteWithoutResponse) {
-            peripheral.writeValue(piece, for: writer, type: outgoing.type)
+        while peripheral.canSendWriteWithoutResponse, !outgoing.isEmpty {
+            peripheral.writeValue(outgoing.removeFirst(), for: writer, type: .withoutResponse)
         }
     }
 
@@ -624,6 +623,11 @@ final class SyncLinkRemote: NSObject {
             let stamp = SyncLinkMessage.word(incoming, at: 0)
             let payload = Array(incoming[12..<end])
             incoming.removeFirst(end)
+            // what came back, for a request the Q2 doesn't seem to answer (#22): kinds and sizes, no names or
+            // paths. Not the position ticks (0x0e), about one a second.
+            if command != 0x0e {
+                syncLinkLog.notice("got \(command, privacy: .public)/\(kind, privacy: .public) stamp \(stamp, privacy: .public): \(count, privacy: .public) bytes, waiting search \(self.trackSearch?.stamp ?? 0, privacy: .public)")
+            }
             if let waiting = replies.removeValue(forKey: stamp) {  // a reply ask() waits for
                 waiting.resume(returning: payload)
                 continue
@@ -788,14 +792,11 @@ extension SyncLinkRemote: @preconcurrency CBCentralManagerDelegate, @preconcurre
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
         guard self.peripheral === peripheral else { return }
         guard error == nil, let notify = service.characteristics?.first(where: { $0.uuid == Self.notify }),
-              let writer = service.characteristics?.first(where: { $0.uuid == Self.write }),
-              let canConfirm = SyncLinkWrites.canConfirm(writer.properties) else {
+              let writer = service.characteristics?.first(where: { $0.uuid == Self.write && $0.properties.contains(.writeWithoutResponse) }) else {
             fail("The Q2's SyncLink characteristics are unavailable.")
             return
         }
         self.writer = writer
-        outgoing = SyncLinkWrites(canConfirm: canConfirm)
-        syncLinkLog.notice("confirmed writes after setup: \(canConfirm ? "yes" : "no, the Q2 takes only unconfirmed", privacy: .public)")
         peripheral.setNotifyValue(true, for: notify)
     }
 
@@ -816,101 +817,6 @@ extension SyncLinkRemote: @preconcurrency CBCentralManagerDelegate, @preconcurre
     func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) {
         guard self.peripheral === peripheral else { return }
         flush()
-    }
-
-    /// The Q2 answered a confirmed piece: the next one may go.
-    func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
-        guard self.peripheral === peripheral, characteristic === writer else { return }
-        if let error {
-            outgoing.failed()
-            syncLinkLog.error("a confirmed write failed (\(error.localizedDescription, privacy: .public)): now \(self.outgoing.type == .withResponse ? "confirmed" : "unconfirmed", privacy: .public)")
-        } else {
-            outgoing.confirmed()
-        }
-        flush()
-    }
-}
-
-/// The pieces waiting for the Q2 (#22), message by message. A piece lost on the way glues the next
-/// message onto a broken one, which the Q2 reads as bad UTF-8 and can restart on. Setup keeps the
-/// unconfirmed writes it was proven with: a link dropped mid-setup restarts the Q2. Once set up, where
-/// the Q2 takes confirmed writes, each piece waits for the one before it. The first failure goes back to
-/// unconfirmed writes for the rest of the link and sends that message again whole; a later one drops the
-/// rest of its message.
-struct SyncLinkWrites {
-    private(set) var type: CBCharacteristicWriteType = .withoutResponse
-    private var canConfirm: Bool
-    private var messages: [[Data]] = []
-    private var sent = 0 // pieces of the first message already written
-    private var inFlight = false
-    private var everConfirmed = false
-
-    init(canConfirm: Bool) { self.canConfirm = canConfirm }
-
-    /// Whether the characteristic takes confirmed writes; nil when it takes no writes at all.
-    static func canConfirm(_ properties: CBCharacteristicProperties) -> Bool? {
-        if properties.contains(.write) { return true }
-        if properties.contains(.writeWithoutResponse) { return false }
-        return nil
-    }
-
-    var waiting: Int { messages.reduce(0) { $0 + $1.count } - sent }
-
-    mutating func add(_ pieces: [Data]) {
-        if !pieces.isEmpty { messages.append(pieces) }
-    }
-
-    /// Confirmed writes from here, if the Q2 takes them and no message is half-way.
-    mutating func confirmWhenIdle() {
-        if canConfirm, messages.isEmpty, !inFlight { type = .withResponse }
-    }
-
-    mutating func reset() {
-        messages = []
-        sent = 0
-        inFlight = false
-    }
-
-    /// The next piece to write, if one may go now: unconfirmed ones only while iOS takes them, since a
-    /// write it isn't ready for is lost.
-    mutating func next(canSendWithoutResponse: Bool) -> Data? {
-        guard let message = messages.first else { return nil }
-        let piece = message[sent]
-        if type == .withResponse {
-            guard !inFlight else { return nil }
-            inFlight = true
-        } else {
-            guard canSendWithoutResponse else { return nil }
-            advance()
-        }
-        return piece
-    }
-
-    mutating func confirmed() {
-        guard inFlight else { return }
-        inFlight = false
-        everConfirmed = true
-        advance()
-    }
-
-    mutating func failed() {
-        guard inFlight else { return }
-        inFlight = false
-        if everConfirmed {
-            messages.removeFirst()
-        } else {
-            canConfirm = false
-            type = .withoutResponse
-        }
-        sent = 0
-    }
-
-    private mutating func advance() {
-        sent += 1
-        if sent == messages[0].count {
-            messages.removeFirst()
-            sent = 0
-        }
     }
 }
 
