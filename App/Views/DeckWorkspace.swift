@@ -167,14 +167,21 @@ struct DeckConnectionMenu: View {
     let deck: DeckSession
     let connect: () -> Void
     var onForget: (() -> Void)? = nil
+    @State private var confirmsForget = false
 
     var body: some View {
         Menu("Deck Connection", systemImage: "ellipsis.circle") {
             Button("Connect Again", systemImage: "link", action: connect)
-            Button("Forget Deck", systemImage: "link.badge.minus") {
+            Button("Forget Deck…", systemImage: "link.badge.minus") { confirmsForget = true }
+        }
+        // forgetting also deletes the library saved on this device, which Bluetooth browses
+        .confirmationDialog("Forget Deck?", isPresented: $confirmsForget, titleVisibility: .visible) {
+            Button("Forget Deck", role: .destructive) {
                 deck.forget()
                 onForget?()
             }
+        } message: {
+            Text("This also deletes the library saved on this device, so Bluetooth can't browse it until you connect to Deck over Wi-Fi again.")
         }
     }
 }
@@ -582,6 +589,13 @@ struct DeckLibraryView: View {
             if let library {
                 if phoneLayout { phoneContent(for: library) }
                 else { content(for: library) }
+            } else if !deck.online, deck.syncLink.connected {
+                // Bluetooth browses the copy saved from Deck over Wi-Fi: with none, the link isn't the problem
+                ContentUnavailableView {
+                    Label("No Saved Library", systemImage: "opticaldisc")
+                } description: {
+                    Text("Bluetooth shows the library saved from Deck. Open Deck on your Q2 and connect to it over Wi-Fi once to save it.")
+                }
             } else if !deck.online {
                 ContentUnavailableView {
                     Label("Q2 Disconnected", systemImage: "ipod")
