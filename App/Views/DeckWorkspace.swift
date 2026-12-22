@@ -68,7 +68,8 @@ struct DeckWorkspace: View {
         @Bindable var navigation = navigation
         return NavigationStack(path: $navigation.path) {
             DeckLibraryView(deck: deck, navigation: navigation,
-                            phoneLayout: presented || !Orientations.usesAdaptiveDeckLayout)
+                            phoneLayout: presented || !Orientations.usesAdaptiveDeckLayout,
+                            connect: { openPairing(fromLibrarySheet: presented) })
                 .navigationTitle("Library")
                 .toolbar {
                     if presented {
@@ -348,7 +349,7 @@ private struct DeckPairing: View {
                         if let error { Text(error).foregroundStyle(.secondary) }
                         if connection != nil { ProgressView() }
                     } footer: {
-                        Text("Use the address and PIN shown in Deck on your Q2.")
+                        Text("Open Deck on your Q2 (Library → Apps → Deck) with this device on the same Wi-Fi, then use the address and PIN it shows.")
                     }
                     Section {
                         SyncLinkConnectionRows(syncLink: deck.syncLink)
@@ -522,12 +523,15 @@ struct DeckLibraryView: View {
     @Bindable var navigation: DeckLibraryNavigation
     var embedded = false
     var phoneLayout = false
+    /// opens Connect to Deck, for a library to save while Bluetooth is on
+    var connect: (() -> Void)? = nil
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.deckAccent) private var deckAccent
     @State private var hasMixtape = false
     @State private var hasSavedPlaylists = false
     @State private var error: String?
     @State private var retry = 0
+    @State private var savingOverWifi = false
     @AppStorage("deck.albums.sort") private var albumSort = DeckLibrary.AlbumSort.artist
     @AppStorage("deck.songs.sort") private var songSort = DeckLibrary.SongSort.title
 
@@ -591,11 +595,8 @@ struct DeckLibraryView: View {
                 else { content(for: library) }
             } else if !deck.online, deck.syncLink.connected {
                 // Bluetooth browses the copy saved from Deck over Wi-Fi: with none, the link isn't the problem
-                ContentUnavailableView {
-                    Label("No Saved Library", systemImage: "opticaldisc")
-                } description: {
-                    Text("Bluetooth shows the library saved from Deck. Open Deck on your Q2 and connect to it over Wi-Fi once to save it.")
-                }
+                DeckNoSavedLibrary(deck: deck, loading: savingOverWifi, error: error,
+                                   connect: connect, retry: { retry += 1 })
             } else if !deck.online {
                 ContentUnavailableView {
                     Label("Q2 Disconnected", systemImage: "ipod")
@@ -947,8 +948,10 @@ struct DeckLibraryView: View {
             navigation.catalog = cached
             navigation.recentSongIDs = DeckLibraryCache.recentlyAdded(for: savedLink)
         }
-        guard deck.online, let client = deck.client, client.link.key == savedLink.key,
+        guard let client = deck.firstLibraryClient(hasLibrary: library != nil), client.link.key == savedLink.key,
               !Task.isCancelled else { return }
+        savingOverWifi = deck.syncLink.connected
+        defer { savingOverWifi = false }
         let downloadID = UUID()
         navigation.downloadID = downloadID
         do {
@@ -2369,3 +2372,78 @@ private struct DeckChipFlow: Layout {
         return rows
     }
 }
+
+/// Bluetooth is on but no library is saved yet: it comes from Deck over Wi-Fi, once, while Bluetooth stays on.
+struct DeckNoSavedLibrary: View {
+    let deck: DeckSession
+    let loading: Bool
+    let error: String?
+    let connect: (() -> Void)?
+    let retry: () -> Void
+    @Environment(\.deckAccent) private var deckAccent
+
+    private var wifiStatus: (text: String, color: Color) {
+        if loading { return ("Loading…", .secondary) }
+        if error != nil { return ("Can't reach", .orange) }
+        return deck.link == nil ? ("Not set up", .orange) : ("Ready", .green)
+    }
+
+    var body: some View {
+        VStack(spacing: 22) {
+            VStack(spacing: 10) {
+                Image(systemName: "opticaldisc")
+                    .font(.system(size: 44))
+                    .foregroundStyle(deckAccent)
+                    .accessibilityHidden(true)
+                Text("Library Not Saved Yet").font(.title2.bold())
+                Text("Bluetooth plays and controls the Q2, but its library comes from Deck over Wi-Fi, once.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .multilineTextAlignment(.center)
+            VStack(spacing: 0) {
+                row("Bluetooth", icon: "antenna.radiowaves.left.and.right", value: "Connected", color: .green)
+                Divider().padding(.leading, 48)
+                row("Deck over Wi-Fi", icon: "wifi", value: wifiStatus.text, color: wifiStatus.color)
+            }
+            .background(Color.rowBackgroundBase, in: .rect(cornerRadius: 14))
+            if loading {
+                ProgressView("Saving the library…")
+            } else if error != nil, deck.link != nil {
+                wideButton("Try Again", action: retry)
+                if let connect { Button("Connect to Deck", action: connect) }
+            } else if let connect {
+                wideButton("Load Library over Wi-Fi", action: connect)
+            }
+            Text(error ?? "Open Deck on the Q2 first. Bluetooth stays on.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .padding(24)
+        .frame(maxWidth: 440)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func wideButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Text(title).frame(maxWidth: .infinity) }
+            .buttonStyle(.glassProminent)
+            .controlSize(.large)
+    }
+
+    private func row(_ title: String, icon: String, value: String, color: Color) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .foregroundStyle(deckAccent)
+                .frame(width: 24)
+                .accessibilityHidden(true)
+            Text(title)
+            Spacer(minLength: 8)
+            Text(value).foregroundStyle(color)
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 48)
+        .accessibilityElement(children: .combine)
+    }
+}
+

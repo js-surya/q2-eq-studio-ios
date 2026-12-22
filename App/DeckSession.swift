@@ -46,6 +46,20 @@ final class DeckSession {
     var online: Bool { wifiLink != nil && wifiOnline }
     var client: DeckClient? { wifiLink.map { DeckClient(link: $0) } }
     var scanningLibrary: Bool { scanTask != nil }
+    /// the Deck link a library with none saved yet comes from: Wi-Fi's in use, or with Bluetooth on, Deck's
+    /// over Wi-Fi all the same, which leaves Bluetooth connected
+    func firstLibraryClient(hasLibrary: Bool) -> DeckClient? {
+        Self.libraryLink(link: link, wifiOnline: online, bluetooth: syncLink.connected, hasLibrary: hasLibrary)
+            .map { DeckClient(link: $0) }
+    }
+
+    /// Where the library is read from (Deck over Wi-Fi), if anywhere. Bluetooth browses the copy saved from
+    /// Deck, so with Bluetooth on, Wi-Fi saves a first copy and never refreshes one: Bluetooth stays the link.
+    nonisolated static func libraryLink(link: Q2Link?, wifiOnline: Bool, bluetooth: Bool, hasLibrary: Bool) -> Q2Link? {
+        guard let link else { return nil }
+        if bluetooth { return hasLibrary ? nil : link }
+        return wifiOnline ? link : nil
+    }
 
     private init() {
         let saved = DeckLinkStore.load()

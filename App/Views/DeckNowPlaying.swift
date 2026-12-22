@@ -398,7 +398,7 @@ struct DeckNowPlaying: View {
     @ViewBuilder private func panelContent(_ panel: Panel) -> some View {
         switch panel {
         case .library:
-            DeckLibraryView(deck: deck, navigation: libraryNavigation, embedded: true)
+            DeckLibraryView(deck: deck, navigation: libraryNavigation, embedded: true, connect: openPairing)
         case .queue:
             DeckQueueView(deck: deck, library: libraryNavigation.catalog) { route in
                 navigateToLibrary(route)
