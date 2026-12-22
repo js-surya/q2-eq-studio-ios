@@ -304,6 +304,9 @@ final class DeckSession {
         }
     }
 
+    /// Failures in a row before cover syncing stops: with Bluetooth the link, Wi-Fi may be gone, so one.
+    nonisolated static func coverFailuresAllowed(bluetooth: Bool) -> Int { bluetooth ? 1 : 6 }
+
     func syncAlbumCovers(_ library: DeckLibrary, for client: DeckClient) {
         let size = DeckLibraryCache.thumbnailSize
         let missing = library.albums.compactMap(\.artworkPath).filter {
@@ -311,6 +314,7 @@ final class DeckSession {
         }
         guard !missing.isEmpty, coverSyncTask == nil else { return }
         let targetKey = client.link.key
+        let failuresAllowed = Self.coverFailuresAllowed(bluetooth: syncLink.connected)
         coverSync = (0, missing.count)
         let box = BackgroundTaskBox(name: "DeckCoverSync")
         coverSyncTask = Task { [weak self] in
@@ -336,7 +340,7 @@ final class DeckSession {
                     consecutiveFailures = 0
                 case false:
                     consecutiveFailures += 1
-                    if consecutiveFailures >= 6 { return }
+                    if consecutiveFailures >= failuresAllowed { return }
                 }
                 self.coverSync = (saved, missing.count)
                 // Pace sequential requests so Q2's single thumbnail worker doesn't hit thumbWait and OOM.

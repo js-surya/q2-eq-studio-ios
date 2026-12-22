@@ -23,3 +23,9 @@ private let deck = Q2Link(base: URL(string: "http://q2deck.local:8030")!, key: "
 @Test func noDeckNoLibrary() {
     #expect(DeckSession.libraryLink(link: nil, wifiOnline: true, bluetooth: true, hasLibrary: false) == nil)
 }
+
+// Away from Wi-Fi, covers can't come: with Bluetooth the link, one failure ends the sync, not six slow ones.
+@Test func bluetoothGivesUpOnCoversAtTheFirstFailure() {
+    #expect(DeckSession.coverFailuresAllowed(bluetooth: true) == 1)
+    #expect(DeckSession.coverFailuresAllowed(bluetooth: false) == 6)
+}

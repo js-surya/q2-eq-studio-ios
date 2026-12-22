@@ -948,9 +948,14 @@ struct DeckLibraryView: View {
             navigation.catalog = cached
             navigation.recentSongIDs = DeckLibraryCache.recentlyAdded(for: savedLink)
         }
-        // covers a library saved with Bluetooth on is still missing come over Wi-Fi; Bluetooth stays the link
-        if deck.syncLink.connected, let link = deck.link, link.key == savedLink.key, let library {
-            deck.syncAlbumCovers(library, for: DeckClient(link: link))
+        // covers a library saved with Bluetooth on is still missing come over Wi-Fi; Bluetooth stays the link.
+        // Only once Deck answers there (3.5 s at most, silently): away from Wi-Fi nothing shows or waits.
+        if deck.syncLink.connected, let link = deck.link, link.key == savedLink.key, let library,
+           library.albums.contains(where: { $0.artworkPath.map { !DeckLibraryCache.hasThumbnail($0, for: link) } ?? false }) {
+            let client = DeckClient(link: link)
+            if (try? await client.probe()) != nil, !Task.isCancelled {
+                deck.syncAlbumCovers(library, for: client)
+            }
         }
         guard let client = deck.firstLibraryClient(hasLibrary: library != nil), client.link.key == savedLink.key,
               !Task.isCancelled else { return }
